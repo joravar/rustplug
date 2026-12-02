@@ -1,0 +1,30 @@
+[package]
+name = "rustplug-link-io"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Pure-Rust async link transport and session driver for RustPlug (Demo, Native Serial/BLE, Web Serial/BLE)"
+
+[features]
+default = []
+# Native Bluetooth via btleplug (requires libdbus-1-dev on Linux; works out-of-the-box on macOS/Windows).
+native-ble = ["dep:btleplug", "dep:uuid"]
+
+[dependencies]
+ferrite-console-core.workspace = true
+futures = "0.3"
+thiserror.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+serialport = { version = "4", default-features = false }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+btleplug = { version = "0.11", optional = true }
+uuid = { version = "1", optional = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+gloo-timers = { version = "0.3", features = ["futures"] }
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Crypto", "Navigator", "Window"] }

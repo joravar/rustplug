@@ -1,0 +1,11 @@
+[package]
+name = "rustplug-lint"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Pure-Rust codeplug linter for channels, zones, and presets"
+
+[dependencies]
+ferrite-console-core.workspace = true
+serde.workspace = true
