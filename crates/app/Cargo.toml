@@ -1,0 +1,36 @@
+[package]
+name = "rustplug"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "RustPlug: 100% pure-Rust codeplug studio for Radtel RT-950 Pro running Ferrite"
+
+[features]
+default = []
+native-ble = ["rustplug-link-io/native-ble"]
+
+[[bin]]
+name = "rustplug"
+path = "src/main.rs"
+
+[dependencies]
+eframe.workspace = true
+egui.workspace = true
+egui_extras.workspace = true
+ferrite-console-core.workspace = true
+futures = "0.3"
+rfd = { version = "0.15", default-features = false, features = ["tokio", "xdg-portal"] }
+rustplug-codeplug.workspace = true
+rustplug-link-io.workspace = true
+rustplug-lint.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Document", "Element", "HtmlCanvasElement", "Window"] }

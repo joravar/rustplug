@@ -1,0 +1,56 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/link-io",
+    "crates/codeplug",
+    "crates/lint",
+    "crates/app",
+]
+exclude = ["upstream"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "PolyForm-Noncommercial-1.0.0"
+publish = false
+
+[workspace.dependencies]
+# Upstream Ferrite protocol & radio-side validation crates (unmodified, pinned in upstream/).
+ferrite-console-core = { path = "upstream/console/core" }
+ferrite-core = { path = "upstream/ferrite/crates/ferrite-core" }
+ferrite-app = { path = "upstream/ferrite/crates/ferrite-app" }
+ferrite-ui = { path = "upstream/ferrite/crates/ferrite-ui" }
+ferrite-store = { path = "upstream/ferrite/crates/ferrite-store" }
+minisign-verify = "0.3"
+
+# Internal RustPlug crates
+rustplug-link-io = { path = "crates/link-io" }
+rustplug-codeplug = { path = "crates/codeplug" }
+rustplug-lint = { path = "crates/lint" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+# GUI (compiles to both native desktop and wasm32 browser)
+eframe = { version = "0.31", default-features = false, features = [
+    "default_fonts",
+    "glow",
+    "persistence",
+    "wayland",
+    "x11",
+] }
+egui = "0.31"
+egui_extras = "0.31"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1

@@ -1,0 +1,8 @@
+/target
+/dist
+/upstream
+/vendor
+/.cargo/config.toml
+/*.exe
+*.log
+.DS_Store
