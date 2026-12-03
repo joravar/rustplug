@@ -19,9 +19,11 @@ eframe.workspace = true
 egui.workspace = true
 egui_extras.workspace = true
 ferrite-console-core.workspace = true
+ferrite-core.workspace = true
 futures = "0.3"
 rfd = { version = "0.15", default-features = false, features = ["tokio", "xdg-portal"] }
 rustplug-codeplug.workspace = true
+rustplug-fw-studio.workspace = true
 rustplug-link-io.workspace = true
 rustplug-lint.workspace = true
 serde.workspace = true

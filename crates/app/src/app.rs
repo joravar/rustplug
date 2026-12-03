@@ -1,27 +1,42 @@
 use std::sync::mpsc;
 
 use egui::{Color32, CornerRadius, Frame, Margin, RichText, Stroke};
+use ferrite_console_core::aprs::Event as RadioPushEvent;
 use ferrite_console_core::chirp;
 use ferrite_console_core::plan::{Plan, Set};
 use ferrite_console_core::presets;
+use ferrite_console_core::sats;
 use ferrite_console_core::settings;
 use rustplug_codeplug::{
-    pack_from_json, pack_to_json, read_codeplug_bytes, write_ferrite_zip, CodeplugArchive,
-    RadioMeta, ZonePack,
+    pack_from_json, pack_to_json, read_codeplug_bytes, write_ferrite_zip, ArchiveContact,
+    CodeplugArchive, RadioMeta, ZonePack,
 };
-use rustplug_link_io::AsyncLink;
+use rustplug_link_io::{AsyncLink, ContactEntry};
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-ble"))]
+use rustplug_link_io::BleDeviceInfo;
 #[cfg(not(target_arch = "wasm32"))]
 use rustplug_link_io::PortInfo;
 use rustplug_lint::{lint_all, LintIssue, Region, Severity};
 
 use crate::editor::{EditorState, PersistedDraft, ZoneFilter};
-use crate::file_io::{self, FileDialogResult};
+use crate::file_io::{self, BinaryPickKind, FileDialogResult, TextPickKind};
 use crate::theme::{self, Palette, ThemeMode};
+use crate::ui::activity::ActivityUiState;
+use crate::ui::aprs::AprsUiState;
 use crate::ui::channels::ChannelsUiState;
 use crate::ui::codeplug::CodeplugUiState;
+use crate::ui::decoders::DecodersUiState;
+use crate::ui::dtmf::DtmfUiState;
+use crate::ui::firmware::{FirmwareSubTab, FirmwareUiState};
+use crate::ui::library::{LibraryUiActions, LibraryUiState};
 use crate::ui::lint::LintUiState;
+use crate::ui::live::{LiveUiState, SlotTuneRequest};
 use crate::ui::presets::PresetsUiState;
+use crate::ui::satellites::SatellitesUiState;
 use crate::ui::settings::SettingsUiState;
+use crate::ui::simulator::SimulatorUiState;
+use crate::ui::sstv::SstvUiState;
+use crate::ui::terminal::TerminalUiState;
 use crate::ui::zones::ZonesUiState;
 use crate::worker::{ConnectedInfo, RadioWorker, WorkerCmd, WorkerEvent};
 
@@ -29,22 +44,39 @@ const DRAFT_STORAGE_KEY: &str = "rustplug.draft.v1";
 const PACKS_STORAGE_KEY: &str = "rustplug.zone_packs.v1";
 const THEME_STORAGE_KEY: &str = "rustplug.theme.v1";
 
-/// Top-level sidebar sections mirroring Ferrite Console's navigation shell.
+/// Top-level sidebar sections covering 100% of Ferrite Console + Firmware Studio + Simulator.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
     ChannelsAndZones,
+    LiveView,
     RadioSettings,
+    Aprs,
+    Decoders,
+    Satellites,
+    Sstv,
+    Firmware,
+    Simulator,
+    ActivityLog,
+    Terminal,
     Linter,
     Codeplugs,
     About,
 }
 
-/// Sub-tabs inside `Section::ChannelsAndZones` (matching Ferrite Console's 3-tab editor).
+/// Sub-tabs inside `Section::ChannelsAndZones`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ChannelsSubTab {
     Channels,
     Zones,
     Presets,
+    Library,
+}
+
+/// Sub-tabs inside `Section::RadioSettings`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettingsSubTab {
+    RadioSettings,
+    DtmfMemories,
 }
 
 struct ProgressState {
@@ -62,7 +94,9 @@ struct ChirpImportModal {
 pub struct RustPlugApp {
     theme_mode: ThemeMode,
     section: Section,
+    prev_section: Section,
     ch_sub: ChannelsSubTab,
+    set_sub: SettingsSubTab,
     welcome_open: bool,
 
     worker: RadioWorker,
@@ -79,11 +113,23 @@ pub struct RustPlugApp {
     last_backup: Option<Set>,
     issues: Vec<LintIssue>,
 
-    // Per-tab UI state
+    // Per-section UI states
     channels_ui: ChannelsUiState,
     zones_ui: ZonesUiState,
     presets_ui: PresetsUiState,
+    library_ui: LibraryUiState,
+    library_modal_open: bool,
+    live_ui: LiveUiState,
     settings_ui: SettingsUiState,
+    dtmf_ui: DtmfUiState,
+    aprs_ui: AprsUiState,
+    decoders_ui: DecodersUiState,
+    satellites_ui: SatellitesUiState,
+    sstv_ui: SstvUiState,
+    firmware_ui: FirmwareUiState,
+    simulator_ui: SimulatorUiState,
+    activity_ui: ActivityUiState,
+    terminal_ui: TerminalUiState,
     lint_ui: LintUiState,
     codeplug_ui: CodeplugUiState,
 
@@ -92,6 +138,10 @@ pub struct RustPlugApp {
     port_picker_open: bool,
     #[cfg(not(target_arch = "wasm32"))]
     ports: Vec<PortInfo>,
+    #[cfg(all(not(target_arch = "wasm32"), feature = "native-ble"))]
+    ble_picker_open: bool,
+    #[cfg(all(not(target_arch = "wasm32"), feature = "native-ble"))]
+    ble_devices: Vec<BleDeviceInfo>,
     pin_modal: Option<(String, String)>,
     pin_input: String,
     write_review: Option<Plan>,
@@ -138,6 +188,9 @@ impl RustPlugApp {
         theme::apply_theme(&cc.egui_ctx, theme_mode);
 
         let worker = RadioWorker::start(cc.egui_ctx.clone());
+        #[cfg(not(target_arch = "wasm32"))]
+        worker.send(WorkerCmd::RefreshPorts);
+
         let (file_tx, file_rx) = mpsc::channel();
         let lint_ui = LintUiState::default();
         let issues = lint_all(&editor.table, editor.home, &editor.presets, lint_ui.config);
@@ -149,7 +202,9 @@ impl RustPlugApp {
         Self {
             theme_mode,
             section: Section::ChannelsAndZones,
+            prev_section: Section::ChannelsAndZones,
             ch_sub: ChannelsSubTab::Channels,
+            set_sub: SettingsSubTab::RadioSettings,
             welcome_open: true,
             worker,
             file_tx,
@@ -165,13 +220,29 @@ impl RustPlugApp {
             channels_ui,
             zones_ui: ZonesUiState::default(),
             presets_ui: PresetsUiState::default(),
+            library_ui: LibraryUiState::default(),
+            library_modal_open: false,
+            live_ui: LiveUiState::default(),
             settings_ui: SettingsUiState::default(),
+            dtmf_ui: DtmfUiState::default(),
+            aprs_ui: AprsUiState::default(),
+            decoders_ui: DecodersUiState::default(),
+            satellites_ui: SatellitesUiState::default(),
+            sstv_ui: SstvUiState::default(),
+            firmware_ui: FirmwareUiState::default(),
+            simulator_ui: SimulatorUiState::default(),
+            activity_ui: ActivityUiState::default(),
+            terminal_ui: TerminalUiState::default(),
             lint_ui,
             codeplug_ui,
             #[cfg(not(target_arch = "wasm32"))]
             port_picker_open: false,
             #[cfg(not(target_arch = "wasm32"))]
             ports: Vec::new(),
+            #[cfg(all(not(target_arch = "wasm32"), feature = "native-ble"))]
+            ble_picker_open: false,
+            #[cfg(all(not(target_arch = "wasm32"), feature = "native-ble"))]
+            ble_devices: Vec::new(),
             pin_modal: None,
             pin_input: String::new(),
             write_review: None,
@@ -192,6 +263,49 @@ impl RustPlugApp {
         );
     }
 
+    fn dispatch_tune(&mut self, req: SlotTuneRequest) {
+        self.live_ui.record_recent_tune(req.clone());
+        self.worker.send(WorkerCmd::TuneSlot {
+            slot: req.slot,
+            hz: req.hz,
+            mode: req.mode,
+            tx_tone: req.tx_tone,
+            rx_tone: req.rx_tone,
+            shift_hz: req.shift_hz,
+        });
+    }
+
+    fn handle_library_actions(&mut self, ctx: &egui::Context, act: LibraryUiActions) {
+        if act.dirty {
+            self.recompute_lint();
+        }
+        if let Some(n) = act.notice {
+            self.notice_line = Some(n);
+        }
+        if let Some(e) = act.error {
+            self.error_line = Some(e);
+        }
+        if let Some(t1) = act.tune {
+            self.dispatch_tune(t1);
+        }
+        if let Some(t2) = act.tune_second {
+            self.dispatch_tune(t2);
+        }
+        if act.import_sites_file {
+            file_io::pick_text_file(
+                TextPickKind::LibrarySitesFile,
+                "Import Columnar Tile JSON or RepeaterBook CSV",
+                "Site Data (.json, .csv)",
+                &["json", "csv"],
+                self.file_tx.clone(),
+                ctx.clone(),
+            );
+        }
+        if act.close_modal {
+            self.library_modal_open = false;
+        }
+    }
+
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         if self.welcome_open && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.welcome_open = false;
@@ -210,11 +324,16 @@ impl RustPlugApp {
         }
     }
 
-    fn poll_events(&mut self) {
+    fn poll_events(&mut self, ctx: &egui::Context) {
         while let Some(ev) = self.worker.try_recv() {
             match ev {
                 #[cfg(not(target_arch = "wasm32"))]
                 WorkerEvent::Ports(ports) => self.ports = ports,
+                #[cfg(all(not(target_arch = "wasm32"), feature = "native-ble"))]
+                WorkerEvent::BleDevices(devs) => {
+                    self.busy = None;
+                    self.ble_devices = devs;
+                }
                 WorkerEvent::Busy(stage) => {
                     self.error_line = None;
                     self.busy = Some(ProgressState { stage, done: 0, total: 0 });
@@ -234,7 +353,17 @@ impl RustPlugApp {
                     self.error_line = None;
                     self.lint_ui.config.region = Region::from_radio_byte(info.region);
                     self.status_line = format!("Connected: {}", info.label);
+                    let live_now = self.section == Section::LiveView;
                     self.connected = Some(info);
+                    if live_now {
+                        self.worker.send(WorkerCmd::SetLivePolling {
+                            active: true,
+                            with_items: self.live_ui.with_items,
+                        });
+                    }
+                    if self.satellites_ui.set_clock_on_connect {
+                        self.worker.send(WorkerCmd::SyncClock(SatellitesUiState::now_unix()));
+                    }
                 }
                 WorkerEvent::ReadComplete { set, presets, settings, warnings } => {
                     self.busy = None;
@@ -256,6 +385,53 @@ impl RustPlugApp {
                         self.error_line = Some(warnings.join(" | "));
                     }
                 }
+                WorkerEvent::ExtendedLoaded(snap) => {
+                    if let Some(d) = snap.dtmf {
+                        self.dtmf_ui.set_from_radio(d);
+                    }
+                    if let Some(q) = snap.quick {
+                        self.aprs_ui.set_quick(q);
+                    }
+                    if let Some(w) = snap.waypoints {
+                        self.aprs_ui.set_waypoints(w);
+                    }
+                    if let Some(pn) = snap.pager_names {
+                        self.decoders_ui.set_pager_names(pn);
+                    }
+                    if let Some(ct) = snap.contacts {
+                        self.aprs_ui.set_contacts(ct);
+                    }
+                    if let Some(ap) = snap.aprs_settings {
+                        self.aprs_ui.set_aprs_settings(ap);
+                    }
+                    if let Some(hd) = snap.aprs_heard {
+                        self.aprs_ui.heard = hd;
+                    }
+                    if let Some(ms) = snap.aprs_msgs {
+                        self.aprs_ui.msgs = ms;
+                    }
+                    if let Some(lg) = snap.event_log {
+                        self.activity_ui.set_records(lg);
+                    }
+                    if let Some(st) = snap.satellites {
+                        let now = SatellitesUiState::now_unix();
+                        let held_ids: std::collections::BTreeSet<u32> = st.held.iter().map(|s| s.id).collect();
+                        let same_set = held_ids == self.satellites_ui.picked_ids;
+                        let should_sync = self.satellites_ui.auto_sync_on_connect
+                            && sats::sync_due(self.satellites_ui.catalog.built, same_set, st.info, now);
+                        self.satellites_ui.radio_state = Some(st);
+                        if should_sync {
+                            let (records, decl_tenths, file_built, now_unix) =
+                                self.satellites_ui.build_write_payload(now);
+                            self.worker.send(WorkerCmd::WriteSatellites {
+                                records,
+                                decl_tenths,
+                                file_built,
+                                now_unix,
+                            });
+                        }
+                    }
+                }
                 WorkerEvent::WriteComplete(outcome) => {
                     self.busy = None;
                     self.last_backup = Some(outcome.backup);
@@ -263,7 +439,10 @@ impl RustPlugApp {
                     self.editor.table = outcome.readback;
                     self.recompute_lint();
                     self.notice_line = Some(if outcome.verified {
-                        format!("Wrote {} channel/zone op(s) and verified readback cleanly.", outcome.ops_written)
+                        format!(
+                            "Wrote {} channel/zone op(s) and verified readback cleanly.",
+                            outcome.ops_written
+                        )
                     } else {
                         format!(
                             "Wrote {} op(s), but readback differed from expected table.",
@@ -277,7 +456,10 @@ impl RustPlugApp {
                     self.editor.presets = outcome.readback;
                     self.recompute_lint();
                     self.notice_line = Some(if outcome.verified {
-                        format!("Wrote {} preset op(s) and verified readback cleanly.", outcome.ops_written)
+                        format!(
+                            "Wrote {} preset op(s) and verified readback cleanly.",
+                            outcome.ops_written
+                        )
                     } else {
                         "Wrote presets, but readback differed.".into()
                     });
@@ -292,10 +474,175 @@ impl RustPlugApp {
                         "Wrote radio settings, but readback differed.".into()
                     });
                 }
+                WorkerEvent::LiveUi(ui) => {
+                    self.live_ui.screen = Some(ui);
+                }
+                WorkerEvent::SlotTuned { slot, hz, mode } => {
+                    let ch = (b'A' + slot.min(2)) as char;
+                    self.notice_line = Some(format!(
+                        "Tuned Slot {ch} to {:.4} MHz ({mode}).",
+                        hz as f64 / 1e6
+                    ));
+                }
+                WorkerEvent::BaudChanged(rate) => {
+                    self.busy = None;
+                    if let Some(c) = &mut self.connected {
+                        c.baud_rate = rate;
+                    }
+                    self.notice_line = Some(format!("Switched USB cable to {rate} baud."));
+                }
+                WorkerEvent::AudioState { listening, sample_rate } => {
+                    self.live_ui.listening = listening;
+                    self.live_ui.sample_rate = sample_rate;
+                }
+                WorkerEvent::AudioChunk { samples, slot, squelch_open, .. } => {
+                    self.live_ui.on_audio_chunk(&samples, slot, squelch_open);
+                }
+                WorkerEvent::RadioEvent(rev) => {
+                    if let RadioPushEvent::Log { record } = &rev {
+                        self.activity_ui.push_live_record(record.clone());
+                    }
+                    self.aprs_ui.on_push_event(&rev);
+                }
+                WorkerEvent::DtmfLoaded { list, wrote } => {
+                    self.busy = None;
+                    self.dtmf_ui.set_from_radio(list);
+                    if wrote {
+                        self.notice_line = Some("Wrote 16 DTMF memories and verified readback.".into());
+                    }
+                }
+                WorkerEvent::QuickLoaded { list, wrote } => {
+                    self.busy = None;
+                    self.aprs_ui.set_quick(list);
+                    if wrote {
+                        self.notice_line = Some("Wrote APRS quick messages and verified readback.".into());
+                    }
+                }
+                WorkerEvent::WaypointsLoaded { list, wrote } => {
+                    self.busy = None;
+                    let n = list.len();
+                    self.aprs_ui.set_waypoints(list);
+                    if wrote {
+                        self.notice_line = Some(format!("Synced waypoints ({n} on radio)."));
+                    }
+                }
+                WorkerEvent::PagerNamesLoaded { list, wrote } => {
+                    self.busy = None;
+                    self.decoders_ui.set_pager_names(list);
+                    if wrote {
+                        self.notice_line = Some("Wrote POCSAG pager capcode names.".into());
+                    }
+                }
+                WorkerEvent::AprsLoaded { heard, msgs, contacts, aprs_settings } => {
+                    self.busy = None;
+                    self.aprs_ui.heard = heard;
+                    self.aprs_ui.msgs = msgs;
+                    if let Some(ct) = contacts {
+                        self.aprs_ui.set_contacts(ct);
+                    }
+                    if let Some(ap) = aprs_settings {
+                        self.aprs_ui.set_aprs_settings(ap);
+                    }
+                }
+                WorkerEvent::ContactsWritten(list) => {
+                    self.busy = None;
+                    let n = list.len();
+                    self.aprs_ui.set_contacts(list);
+                    self.notice_line = Some(format!("Wrote APRS contacts ({n} stored)."));
+                }
+                WorkerEvent::AprsSettingsWritten(pair) => {
+                    self.busy = None;
+                    self.aprs_ui.set_aprs_settings(pair);
+                    self.notice_line = Some("Wrote APRS settings and verified readback.".into());
+                }
+                WorkerEvent::EventLogLoaded(recs) => {
+                    self.busy = None;
+                    self.activity_ui.set_records(recs);
+                }
+                WorkerEvent::TerminalOutput { cmd, output } => {
+                    self.terminal_ui.append_exchange(&cmd, &output);
+                }
+                WorkerEvent::SatellitesLoaded { state, wrote } => {
+                    self.busy = None;
+                    let n = state.held.len();
+                    self.satellites_ui.radio_state = Some(state);
+                    if wrote {
+                        self.notice_line = Some(format!(
+                            "Wrote {n} satellite orbital element set(s) & WMM2025 declination to radio."
+                        ));
+                    }
+                }
+                WorkerEvent::ClockSynced(ts) => {
+                    self.notice_line = Some(format!("Synchronized radio UTC clock ({ts})."));
+                }
+                WorkerEvent::SstvLoaded { slots, wrote } => {
+                    self.busy = None;
+                    self.sstv_ui.set_slots(slots);
+                    if wrote {
+                        self.notice_line = Some("Wrote 320×256 RGB565 SSTV picture to Slot 0 and verified CRC-32!".into());
+                    }
+                }
+                WorkerEvent::FirmwareUpdated(out) => {
+                    self.busy = None;
+                    self.notice_line = Some(format!(
+                        "Firmware updated to {} ({}) · {} SPI parts written!",
+                        out.version_after, out.build_after, out.parts_written
+                    ));
+                }
+                WorkerEvent::LayoutMigrated { backup_bytes, summary } => {
+                    self.busy = None;
+                    if let Some(c) = &mut self.connected {
+                        c.layouts = None;
+                    }
+                    self.notice_line = Some(format!(
+                        "Migrated Layout 2 → Layout 3 ({} channels, {} zones). Saving Layout 2 backup…",
+                        summary.channels, summary.zones
+                    ));
+                    file_io::save_bytes_file(
+                        "rt950pro-layout2-backup.frlb".into(),
+                        "Layout 2 Migration Backup",
+                        "frlb",
+                        backup_bytes,
+                        self.file_tx.clone(),
+                        ctx.clone(),
+                    );
+                }
+                WorkerEvent::StockBackedUp(outcome) => {
+                    self.busy = None;
+                    let fname = outcome.suggested_file_name.clone();
+                    self.firmware_ui.on_stock_backed_up(outcome);
+                    self.notice_line = Some(format!(
+                        "Whole-chip SPI backup read & CRC-verified! Click \"2. Save {fname}…\" to unlock install."
+                    ));
+                }
+                WorkerEvent::StockRestored => {
+                    self.busy = None;
+                    self.notice_line = Some("Radio restored to factory stock firmware!".into());
+                }
+                WorkerEvent::SsbWritten(msg) => {
+                    self.busy = None;
+                    self.notice_line = Some(msg);
+                }
+                WorkerEvent::FirmwareBuilt(art) => {
+                    self.busy = None;
+                    self.notice_line = Some(format!(
+                        "Built {} v{} ({}) — {} bytes!",
+                        art.flavour.label(),
+                        art.version,
+                        art.build_id,
+                        art.btf.len()
+                    ));
+                    self.firmware_ui.last_artifact = Some(*art);
+                }
+                WorkerEvent::Notice(msg) => {
+                    self.busy = None;
+                    self.notice_line = Some(msg);
+                }
                 WorkerEvent::Disconnected(why) => {
                     self.busy = None;
                     self.connected = None;
                     self.pin_modal = None;
+                    self.live_ui.on_disconnected();
                     self.status_line = why;
                 }
                 WorkerEvent::Error(msg) => {
@@ -332,6 +679,29 @@ impl RustPlugApp {
                                     parts.push("settings".into());
                                     self.editor.settings = Some(st);
                                 }
+                                if let Some(ap) = archive.aprs_settings {
+                                    parts.push("aprs".into());
+                                    self.aprs_ui.aprs_settings = Some(ap);
+                                }
+                                if let Some(ct) = archive.contacts {
+                                    parts.push(format!("{} contacts", ct.len()));
+                                    self.aprs_ui.contacts = ct
+                                        .into_iter()
+                                        .map(|c| ContactEntry { call: c.call, name: c.name })
+                                        .collect();
+                                }
+                                if let Some(qk) = archive.quick {
+                                    parts.push("quick".into());
+                                    self.aprs_ui.quick = qk;
+                                }
+                                if let Some(wp) = archive.waypoints {
+                                    parts.push(format!("{} waypoints", wp.len()));
+                                    self.aprs_ui.waypoints = wp;
+                                }
+                                if let Some(dt) = archive.dtmf {
+                                    parts.push("dtmf".into());
+                                    self.dtmf_ui.list = dt;
+                                }
                                 self.welcome_open = false;
                                 self.recompute_lint();
                                 self.notice_line = Some(format!(
@@ -354,6 +724,72 @@ impl RustPlugApp {
                     }
                     Err(e) => self.error_line = Some(format!("Couldn't import {file_name}: {e}")),
                 },
+                FileDialogResult::BinaryOpened { kind, file_name, bytes } => match kind {
+                    BinaryPickKind::FirmwareFfwOrBtf => {
+                        match self.firmware_ui.load_ffw_or_btf(file_name, bytes) {
+                            Ok(msg) => self.notice_line = Some(msg),
+                            Err(e) => self.error_line = Some(e),
+                        }
+                    }
+                    BinaryPickKind::StockSsbBtf => {
+                        match self.firmware_ui.load_ssb_stock_btf(file_name, bytes) {
+                            Ok(msg) => self.notice_line = Some(msg),
+                            Err(e) => self.error_line = Some(e),
+                        }
+                    }
+                    BinaryPickKind::ReaderBtf => {
+                        self.firmware_ui.load_reader_btf(file_name, bytes);
+                    }
+                    BinaryPickKind::WholeChipBackupBin => {
+                        self.firmware_ui.load_restore_backup(file_name, bytes);
+                    }
+                    BinaryPickKind::StockBtf => {
+                        self.firmware_ui.load_restore_stock_btf(file_name, bytes);
+                    }
+                    BinaryPickKind::SstvPicture => {
+                        match self.sstv_ui.stage_image_bytes(file_name.clone(), &bytes) {
+                            Ok(()) => {
+                                self.notice_line = Some(format!(
+                                    "Cropped {file_name} to 320×256 RGB565 — ready to write to Slot 0."
+                                ));
+                            }
+                            Err(e) => self.error_line = Some(e),
+                        }
+                    }
+                },
+                FileDialogResult::TextOpened { kind, file_name, text } => match kind {
+                    TextPickKind::ContactsCsv => {
+                        let n = self.aprs_ui.import_contacts_csv_text(&text);
+                        self.notice_line = Some(format!("Imported {n} contact(s) from {file_name}."));
+                    }
+                    TextPickKind::WaypointsCsv => {
+                        let n = self.aprs_ui.import_waypoints_csv_text(&text);
+                        self.notice_line = Some(format!("Imported {n} waypoint(s) from {file_name}."));
+                    }
+                    TextPickKind::SatelliteCatalogJson => match self.satellites_ui.load_catalog_json(&text) {
+                        Ok(n) => {
+                            self.notice_line =
+                                Some(format!("Loaded {n} workable FM/APRS satellites from {file_name}."));
+                        }
+                        Err(e) => self.error_line = Some(format!("{file_name}: {e}")),
+                    },
+                    TextPickKind::LibrarySitesFile => {
+                        match self.library_ui.import_sites_text(&file_name, &text) {
+                            Ok(n) => {
+                                self.notice_line = Some(format!(
+                                    "Imported {n} frequency site(s) from {file_name} into Near Me."
+                                ));
+                            }
+                            Err(e) => self.error_line = Some(format!("{file_name}: {e}")),
+                        }
+                    }
+                },
+                FileDialogResult::SavedBackupGate { file_name } => {
+                    self.firmware_ui.backup_saved_to_disk = true;
+                    self.notice_line = Some(format!(
+                        "Saved factory backup {file_name} — Step 3 (Install Ferrite) is now unlocked!"
+                    ));
+                }
                 FileDialogResult::Saved { message } => self.notice_line = Some(message),
                 FileDialogResult::Error(err) => self.error_line = Some(err),
             }
@@ -416,13 +852,49 @@ impl RustPlugApp {
                 build: (!c.build.is_empty()).then(|| c.build.clone()),
             })
             .unwrap_or_default();
-        let arc = CodeplugArchive::from_editor(
+        let mut arc = CodeplugArchive::from_editor(
             Some(self.editor.table.clone()),
             (!self.editor.presets.is_empty()).then(|| self.editor.presets.clone()),
             self.editor.settings.clone(),
             radio_meta,
             "2026-12-02T00:00:00Z".into(),
         );
+        // Populate all remaining `.ferrite` v2 parts (`aprs`, `contacts`, `quick`, `waypoints`, `dtmf`):
+        if let Some(ap) = &self.aprs_ui.aprs_settings {
+            arc.aprs_settings = Some(ap.clone());
+            arc.manifest.parts.push("aprs".into());
+        }
+        if !self.aprs_ui.contacts.is_empty() {
+            arc.contacts = Some(
+                self.aprs_ui
+                    .contacts
+                    .iter()
+                    .map(|c| ArchiveContact {
+                        call: c.call.clone(),
+                        name: c.name.clone(),
+                    })
+                    .collect(),
+            );
+            arc.manifest.parts.push("contacts".into());
+        }
+        if self.aprs_ui.quick.iter().any(|q| q.own) {
+            arc.quick = Some(self.aprs_ui.quick.clone());
+            arc.manifest.parts.push("quick".into());
+        }
+        if !self.aprs_ui.waypoints.is_empty() {
+            arc.waypoints = Some(self.aprs_ui.waypoints.clone());
+            arc.manifest.parts.push("waypoints".into());
+        }
+        if self
+            .dtmf_ui
+            .list
+            .iter()
+            .any(|m| !m.symbols.is_empty() || !m.name.is_empty())
+        {
+            arc.dtmf = Some(self.dtmf_ui.list.clone());
+            arc.manifest.parts.push("dtmf".into());
+        }
+
         match write_ferrite_zip(&arc) {
             Ok(bytes) => {
                 let call = self
@@ -433,7 +905,7 @@ impl RustPlugApp {
                     .unwrap_or("rustplug");
                 file_io::save_bytes_file(
                     format!("{call}-codeplug.ferrite"),
-                    "Ferrite Codeplug",
+                    "Ferrite Codeplug (.ferrite)",
                     "ferrite",
                     bytes,
                     self.file_tx.clone(),
@@ -444,97 +916,214 @@ impl RustPlugApp {
         }
     }
 
-    /// 232px Left Navigation Sidebar modeled on Ferrite Console's `App.svelte`.
+    /// 236px Left Navigation Sidebar mirroring Ferrite Console's `App.svelte` + Hardware Simulator.
     fn render_sidebar(&mut self, ctx: &egui::Context, p: Palette) {
         let pending_ch = self.editor.pending_channel_count() + self.editor.pending_preset_count();
-        let pending_set = self.editor.pending_settings_count();
+        let pending_set = self.editor.pending_settings_count() + self.dtmf_ui.pending_count();
         let err_count = self.issues.iter().filter(|i| i.severity == Severity::Error).count();
         let total_issues = self.issues.len();
+        let unread_aprs = self.aprs_ui.msgs.iter().filter(|m| m.state == "unread").count();
 
         let side_frame = Frame::new()
             .fill(p.surface)
             .stroke(Stroke::new(1.0_f32, p.line))
-            .inner_margin(Margin::symmetric(14, 18));
+            .inner_margin(Margin::symmetric(14, 16));
 
         egui::SidePanel::left("ferrite_sidebar")
             .resizable(false)
-            .exact_width(232.0)
+            .exact_width(236.0)
             .frame(side_frame)
             .show(ctx, |ui| {
-                theme::wordmark(ui, p, 30.0);
-                ui.add_space(18.0);
+                theme::wordmark(ui, p, 28.0);
+                ui.add_space(12.0);
 
-                ui.spacing_mut().item_spacing.y = 3.0;
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
 
-                let ch_badge_str = format!("{pending_ch} unwritten");
-                let ch_badge = (pending_ch > 0).then_some((ch_badge_str.as_str(), p.amber, p.bg));
-                if theme::sidebar_item(
-                    ui,
-                    "Channels & Zones",
-                    self.section == Section::ChannelsAndZones,
-                    ch_badge,
-                    p,
-                )
-                .clicked()
-                {
-                    self.section = Section::ChannelsAndZones;
-                }
+                    let ch_badge_str = format!("{pending_ch}");
+                    let ch_badge = (pending_ch > 0).then_some((ch_badge_str.as_str(), p.amber, p.bg));
+                    if theme::sidebar_item(
+                        ui,
+                        "Channels & Zones",
+                        self.section == Section::ChannelsAndZones,
+                        ch_badge,
+                        p,
+                    )
+                    .clicked()
+                    {
+                        self.section = Section::ChannelsAndZones;
+                    }
 
-                let set_badge_str = format!("{pending_set} unwritten");
-                let set_badge = (pending_set > 0).then_some((set_badge_str.as_str(), p.amber, p.bg));
-                if theme::sidebar_item(
-                    ui,
-                    "Radio Settings",
-                    self.section == Section::RadioSettings,
-                    set_badge,
-                    p,
-                )
-                .clicked()
-                {
-                    self.section = Section::RadioSettings;
-                }
+                    if theme::sidebar_item(
+                        ui,
+                        "Live View & Audio",
+                        self.section == Section::LiveView,
+                        self.live_ui.listening.then_some(("RX", p.green, p.bg)),
+                        p,
+                    )
+                    .clicked()
+                    {
+                        self.section = Section::LiveView;
+                    }
 
-                let lint_badge_str = format!("{total_issues}");
-                let lint_badge = (total_issues > 0).then_some((
-                    lint_badge_str.as_str(),
-                    if err_count > 0 { p.red } else { p.amber },
-                    p.bg,
-                ));
-                if theme::sidebar_item(
-                    ui,
-                    "Codeplug Linter",
-                    self.section == Section::Linter,
-                    lint_badge,
-                    p,
-                )
-                .clicked()
-                {
-                    self.section = Section::Linter;
-                }
+                    let set_badge_str = format!("{pending_set}");
+                    let set_badge = (pending_set > 0).then_some((set_badge_str.as_str(), p.amber, p.bg));
+                    if theme::sidebar_item(
+                        ui,
+                        "Radio Settings",
+                        self.section == Section::RadioSettings,
+                        set_badge,
+                        p,
+                    )
+                    .clicked()
+                    {
+                        self.section = Section::RadioSettings;
+                    }
 
-                if theme::sidebar_item(
-                    ui,
-                    "Diff & Zone Packs",
-                    self.section == Section::Codeplugs,
-                    None,
-                    p,
-                )
-                .clicked()
-                {
-                    self.section = Section::Codeplugs;
-                }
+                    let aprs_badge_str = format!("{unread_aprs}");
+                    let aprs_badge = (unread_aprs > 0).then_some((aprs_badge_str.as_str(), p.green, p.bg));
+                    if theme::sidebar_item(
+                        ui,
+                        "APRS & Maps",
+                        self.section == Section::Aprs,
+                        aprs_badge,
+                        p,
+                    )
+                    .clicked()
+                    {
+                        self.section = Section::Aprs;
+                    }
 
-                ui.add_space(16.0);
-                ui.label(RichText::new("  MORE").small().color(p.sub));
-                ui.add_space(4.0);
+                    if theme::sidebar_item(
+                        ui,
+                        "POCSAG & Decoders",
+                        self.section == Section::Decoders,
+                        None,
+                        p,
+                    )
+                    .clicked()
+                    {
+                        self.section = Section::Decoders;
+                    }
 
-                if theme::sidebar_item(ui, "About", self.section == Section::About, None, p).clicked() {
-                    self.section = Section::About;
-                }
+                    if theme::sidebar_item(
+                        ui,
+                        "Satellites",
+                        self.section == Section::Satellites,
+                        None,
+                        p,
+                    )
+                    .clicked()
+                    {
+                        self.section = Section::Satellites;
+                    }
 
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                    ui.label(RichText::new("RT-950 Pro · Link v1").small().color(p.dim));
-                    ui.label(RichText::new("RustPlug 0.1.0 · Pure Rust").small().color(p.sub));
+                    if theme::sidebar_item(
+                        ui,
+                        "SSTV Pictures",
+                        self.section == Section::Sstv,
+                        None,
+                        p,
+                    )
+                    .clicked()
+                    {
+                        self.section = Section::Sstv;
+                    }
+
+                    ui.add_space(10.0);
+                    ui.label(RichText::new("  FIRMWARE & BENCH").small().color(p.sub));
+                    ui.add_space(2.0);
+
+                    let mig_pending = self
+                        .connected
+                        .as_ref()
+                        .and_then(|c| c.layouts)
+                        .is_some_and(|l| l.pending());
+                    if theme::sidebar_item(
+                        ui,
+                        "Firmware Studio",
+                        self.section == Section::Firmware,
+                        mig_pending.then_some(("MIGRATE", p.amber, p.bg)),
+                        p,
+                    )
+                    .clicked()
+                    {
+                        self.section = Section::Firmware;
+                    }
+
+                    if theme::sidebar_item(
+                        ui,
+                        "Hardware Simulator",
+                        self.section == Section::Simulator,
+                        None,
+                        p,
+                    )
+                    .clicked()
+                    {
+                        self.section = Section::Simulator;
+                    }
+
+                    ui.add_space(10.0);
+                    ui.label(RichText::new("  TOOLS & MORE").small().color(p.sub));
+                    ui.add_space(2.0);
+
+                    if theme::sidebar_item(
+                        ui,
+                        "Event Log",
+                        self.section == Section::ActivityLog,
+                        None,
+                        p,
+                    )
+                    .clicked()
+                    {
+                        self.section = Section::ActivityLog;
+                    }
+
+                    if theme::sidebar_item(
+                        ui,
+                        "Terminal",
+                        self.section == Section::Terminal,
+                        None,
+                        p,
+                    )
+                    .clicked()
+                    {
+                        self.section = Section::Terminal;
+                    }
+
+                    let lint_badge_str = format!("{total_issues}");
+                    let lint_badge = (total_issues > 0).then_some((
+                        lint_badge_str.as_str(),
+                        if err_count > 0 { p.red } else { p.amber },
+                        p.bg,
+                    ));
+                    if theme::sidebar_item(
+                        ui,
+                        "Codeplug Linter",
+                        self.section == Section::Linter,
+                        lint_badge,
+                        p,
+                    )
+                    .clicked()
+                    {
+                        self.section = Section::Linter;
+                    }
+
+                    if theme::sidebar_item(
+                        ui,
+                        "Codeplugs & Packs",
+                        self.section == Section::Codeplugs,
+                        None,
+                        p,
+                    )
+                    .clicked()
+                    {
+                        self.section = Section::Codeplugs;
+                    }
+
+                    if theme::sidebar_item(ui, "About", self.section == Section::About, None, p).clicked() {
+                        self.section = Section::About;
+                    }
                 });
             });
     }
@@ -552,7 +1141,6 @@ impl RustPlugApp {
             .frame(bar_frame)
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    // Left: status dot + connection status + radio metadata strip
                     let dot_color = if self.busy.is_some() {
                         p.amber
                     } else if self.connected.is_some() {
@@ -578,9 +1166,7 @@ impl RustPlugApp {
                         );
                     }
 
-                    // Right: connect / radio actions + File menu + Theme toggle
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        // Theme toggle button
                         if ui
                             .button(self.theme_mode.icon_label())
                             .on_hover_text("Switch between Ferrite Dark and Daylight Light themes")
@@ -590,7 +1176,6 @@ impl RustPlugApp {
                             theme::apply_theme(ctx, self.theme_mode);
                         }
 
-                        // File menu (.ferrite archive)
                         let can_save = !self.editor.table.channels.is_empty()
                             || !self.editor.presets.is_empty()
                             || self.editor.settings.is_some();
@@ -602,7 +1187,7 @@ impl RustPlugApp {
                                 ui.close_menu();
                             }
                             if ui
-                                .add_enabled(can_save, egui::Button::new("Save .ferrite codeplug…"))
+                                .add_enabled(can_save, egui::Button::new("Save .ferrite codeplug (8 parts)…"))
                                 .clicked()
                             {
                                 do_save = true;
@@ -619,15 +1204,32 @@ impl RustPlugApp {
                         ui.separator();
 
                         if self.connected.is_none() {
+                            if ui
+                                .add_enabled(!is_busy, egui::Button::new("Simulator"))
+                                .on_hover_text("Connect Studio directly to the in-process RT-950 Pro Hardware Simulator")
+                                .clicked()
+                            {
+                                self.worker.send(WorkerCmd::ConnectSim(self.simulator_ui.shared_sim()));
+                            }
+
                             if ui.add_enabled(!is_busy, egui::Button::new("Demo radio")).clicked() {
                                 self.worker.send(WorkerCmd::ConnectDemo);
+                            }
+
+                            #[cfg(all(not(target_arch = "wasm32"), feature = "native-ble"))]
+                            if ui
+                                .add_enabled(!is_busy, egui::Button::new("Bluetooth"))
+                                .clicked()
+                            {
+                                self.ble_picker_open = true;
+                                self.worker.send(WorkerCmd::ScanBle);
                             }
 
                             #[cfg(target_arch = "wasm32")]
                             {
                                 let ble_ok = rustplug_link_io::web_ble::is_supported();
                                 if ui
-                                    .add_enabled(!is_busy && ble_ok, egui::Button::new("Connect with Bluetooth"))
+                                    .add_enabled(!is_busy && ble_ok, egui::Button::new("Bluetooth"))
                                     .on_disabled_hover_text("Requires Chrome or Edge over HTTPS or localhost")
                                     .clicked()
                                 {
@@ -700,6 +1302,37 @@ impl RustPlugApp {
                     });
                 });
 
+                // Pending Layout 2 -> 3 Migration Banner (`Finish the update…`)
+                if self
+                    .connected
+                    .as_ref()
+                    .and_then(|c| c.layouts)
+                    .is_some_and(|l| l.pending())
+                {
+                    ui.add_space(6.0);
+                    Frame::new()
+                        .fill(p.surface)
+                        .stroke(Stroke::new(1.0_f32, p.amber))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(12, 6))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.colored_label(
+                                    p.amber,
+                                    "SPI Flash Layout 2 → Layout 3 migration is needed to finish updating this radio.",
+                                );
+                                if ui
+                                    .add_enabled(!is_busy, theme::primary_button("Finish the update…", p))
+                                    .clicked()
+                                {
+                                    self.section = Section::Firmware;
+                                    self.firmware_ui.sub = FirmwareSubTab::Update;
+                                    self.worker.send(WorkerCmd::RunLayoutMigration);
+                                }
+                            });
+                        });
+                }
+
                 // Transfer progress strip
                 if let Some(prog) = &self.busy {
                     ui.add_space(6.0);
@@ -713,7 +1346,7 @@ impl RustPlugApp {
                     });
                 }
 
-                // Error banner (`.pg-banner`)
+                // Error banner
                 let mut dismiss_err = false;
                 if let Some(err) = &self.error_line {
                     ui.add_space(6.0);
@@ -762,41 +1395,83 @@ impl RustPlugApp {
                 }
             });
 
-        // Sub-tabs bar for Channels & Zones (matching App.svelte's `.tabs`)
-        if self.section == Section::ChannelsAndZones {
-            let tab_frame = Frame::new()
-                .fill(p.bg)
-                .stroke(Stroke::new(1.0_f32, p.line))
-                .inner_margin(Margin::symmetric(20, 0));
-            egui::TopBottomPanel::top("channels_sub_tabs")
-                .frame(tab_frame)
-                .show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        let ch_lbl = format!("Channels ({})", self.editor.table.channels.len());
-                        if theme::sub_tab_button(ui, &ch_lbl, self.ch_sub == ChannelsSubTab::Channels, p) {
-                            self.ch_sub = ChannelsSubTab::Channels;
-                        }
-                        let z_lbl = format!("Zones ({})", self.editor.table.zones.len());
-                        if theme::sub_tab_button(ui, &z_lbl, self.ch_sub == ChannelsSubTab::Zones, p) {
-                            self.ch_sub = ChannelsSubTab::Zones;
-                        }
-                        let pr_lbl = format!("Range Presets ({})", self.editor.presets.len());
-                        if theme::sub_tab_button(ui, &pr_lbl, self.ch_sub == ChannelsSubTab::Presets, p) {
-                            self.ch_sub = ChannelsSubTab::Presets;
-                        }
+        // Section-specific sub-tab strips
+        match self.section {
+            Section::ChannelsAndZones => {
+                let tab_frame = Frame::new()
+                    .fill(p.bg)
+                    .stroke(Stroke::new(1.0_f32, p.line))
+                    .inner_margin(Margin::symmetric(20, 0));
+                egui::TopBottomPanel::top("channels_sub_tabs")
+                    .frame(tab_frame)
+                    .show(ctx, |ui| {
+                        ui.horizontal(|ui| {
+                            let ch_lbl = format!("Channels ({})", self.editor.table.channels.len());
+                            if theme::sub_tab_button(ui, &ch_lbl, self.ch_sub == ChannelsSubTab::Channels, p) {
+                                self.ch_sub = ChannelsSubTab::Channels;
+                            }
+                            let z_lbl = format!("Zones ({})", self.editor.table.zones.len());
+                            if theme::sub_tab_button(ui, &z_lbl, self.ch_sub == ChannelsSubTab::Zones, p) {
+                                self.ch_sub = ChannelsSubTab::Zones;
+                            }
+                            let pr_lbl = format!("Range Presets ({})", self.editor.presets.len());
+                            if theme::sub_tab_button(ui, &pr_lbl, self.ch_sub == ChannelsSubTab::Presets, p) {
+                                self.ch_sub = ChannelsSubTab::Presets;
+                            }
+                            if theme::sub_tab_button(
+                                ui,
+                                "Add from Library",
+                                self.ch_sub == ChannelsSubTab::Library,
+                                p,
+                            ) {
+                                self.ch_sub = ChannelsSubTab::Library;
+                            }
+                        });
                     });
-                });
+            }
+            Section::RadioSettings => {
+                let tab_frame = Frame::new()
+                    .fill(p.bg)
+                    .stroke(Stroke::new(1.0_f32, p.line))
+                    .inner_margin(Margin::symmetric(20, 0));
+                egui::TopBottomPanel::top("settings_sub_tabs")
+                    .frame(tab_frame)
+                    .show(ctx, |ui| {
+                        ui.horizontal(|ui| {
+                            if theme::sub_tab_button(
+                                ui,
+                                "Radio Settings (incl. ACARS & Crossband)",
+                                self.set_sub == SettingsSubTab::RadioSettings,
+                                p,
+                            ) {
+                                self.set_sub = SettingsSubTab::RadioSettings;
+                            }
+                            let dtmf_set = self
+                                .dtmf_ui
+                                .list
+                                .iter()
+                                .filter(|m| !m.symbols.is_empty())
+                                .count();
+                            let d_lbl = format!("DTMF Memories ({dtmf_set}/16)");
+                            if theme::sub_tab_button(ui, &d_lbl, self.set_sub == SettingsSubTab::DtmfMemories, p) {
+                                self.set_sub = SettingsSubTab::DtmfMemories;
+                            }
+                        });
+                    });
+            }
+            Section::Aprs => self.aprs_ui.render_sub_tabs(ctx, p),
+            Section::Decoders => self.decoders_ui.render_sub_tabs(ctx, &self.activity_ui.records, p),
+            Section::Firmware => self.firmware_ui.render_sub_tabs(ctx, p),
+            _ => {}
         }
     }
 
-    /// Start-up Welcome Connect Modal matching Ferrite Console's `ConnectModal.svelte`.
     fn render_welcome_modal(&mut self, ctx: &egui::Context, p: Palette) {
         if !self.welcome_open || self.connected.is_some() {
             return;
         }
         let is_busy = self.busy.is_some();
 
-        // Full-screen dimmed scrim
         let screen = ctx.screen_rect();
         egui::Area::new(egui::Id::new("welcome_scrim"))
             .order(egui::Order::Middle)
@@ -811,41 +1486,30 @@ impl RustPlugApp {
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .min_width(440.0)
-            .max_width(440.0)
+            .min_width(460.0)
+            .max_width(460.0)
             .order(egui::Order::Foreground)
-            .frame(theme::card_frame(p).inner_margin(Margin::same(28)))
+            .frame(theme::card_frame(p).inner_margin(Margin::same(26)))
             .show(ctx, |ui| {
                 ui.vertical_centered(|ui| {
-                    theme::wordmark(ui, p, 36.0);
+                    theme::wordmark(ui, p, 34.0);
                     ui.add_space(4.0);
-                    ui.label(RichText::new("Pure-Rust Codeplug Studio for Ferrite RT-950 Pro radios").color(p.sub));
-                    ui.add_space(16.0);
+                    ui.label(
+                        RichText::new("Pure-Rust Console & Firmware Studio for Ferrite RT-950 Pro radios")
+                            .color(p.sub),
+                    );
+                    ui.add_space(14.0);
                     ui.heading("Connect your radio");
                 });
-                ui.add_space(12.0);
+                ui.add_space(10.0);
 
-                // Cable option card (primary)
-                let cable_ok = {
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        rustplug_link_io::web_serial::is_supported()
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    {
-                        true
-                    }
-                };
+                // 1. Cable option card (primary)
                 if way_card(
                     ui,
-                    "Cable",
-                    if cable_ok {
-                        "The programming cable. Fast reads and writes for up to 4,000 channels."
-                    } else {
-                        "Requires Chrome or Edge on desktop (Web Serial)."
-                    },
+                    "USB Programming Cable",
+                    "Fast 115200 / 230400 baud link: 4,000 channels, 12 kHz Receive Audio, SSTV upload & Firmware flashing.",
                     true,
-                    cable_ok && !is_busy,
+                    !is_busy,
                     p,
                 ) {
                     self.welcome_open = false;
@@ -859,33 +1523,44 @@ impl RustPlugApp {
                 }
                 ui.add_space(8.0);
 
-                // Bluetooth option card
-                #[cfg(target_arch = "wasm32")]
+                // 2. Bluetooth option card
+                #[cfg(all(not(target_arch = "wasm32"), feature = "native-ble"))]
                 {
-                    let ble_ok = rustplug_link_io::web_ble::is_supported();
                     if way_card(
                         ui,
-                        "Bluetooth",
-                        if ble_ok {
-                            "Wireless over the radio's BT513 module (channels, zones, presets & settings)."
-                        } else {
-                            "Requires Chrome or Edge over HTTPS or localhost (Web Bluetooth)."
-                        },
+                        "Bluetooth (BT513)",
+                        "Wireless BLE GATT (0xFFE0 / 0xFFE1): channels, Live View delta stream, APRS, Satellites & Event Log.",
                         false,
-                        ble_ok && !is_busy,
+                        !is_busy,
                         p,
                     ) {
                         self.welcome_open = false;
-                        self.trigger_web_ble(ctx);
+                        self.ble_picker_open = true;
+                        self.worker.send(WorkerCmd::ScanBle);
                     }
                     ui.add_space(8.0);
                 }
 
-                // Demo Radio option card
+                // 3. Hardware Simulator option card (`SimCore`)
+                if way_card(
+                    ui,
+                    "Live RT-950 Pro Firmware Simulator",
+                    "Boot the actual RT-950 Pro firmware in-process (240×320 LCD + FakeRadio) and connect Studio to it!",
+                    false,
+                    !is_busy,
+                    p,
+                ) {
+                    self.welcome_open = false;
+                    self.worker
+                        .send(WorkerCmd::ConnectSim(self.simulator_ui.shared_sim()));
+                }
+                ui.add_space(8.0);
+
+                // 4. Demo Radio option card
                 if way_card(
                     ui,
                     "Demo radio",
-                    "Try the full studio immediately on an in-memory simulated RT-950 Pro.",
+                    "Quick sample codeplug on an in-memory DemoRadio.",
                     false,
                     !is_busy,
                     p,
@@ -894,11 +1569,11 @@ impl RustPlugApp {
                     self.worker.send(WorkerCmd::ConnectDemo);
                 }
 
-                ui.add_space(14.0);
+                ui.add_space(12.0);
                 ui.vertical_centered(|ui| {
                     if ui
                         .add(
-                            egui::Button::new(RichText::new("Look around without a radio").color(p.sub))
+                            egui::Button::new(RichText::new("Look around / Build firmware offline").color(p.sub))
                                 .fill(Color32::TRANSPARENT)
                                 .stroke(Stroke::NONE),
                         )
@@ -911,6 +1586,14 @@ impl RustPlugApp {
     }
 
     fn render_modals(&mut self, ctx: &egui::Context, p: Palette) {
+        // Channel Library Modal (opened from Channels / Zones / Live View)
+        if self.library_modal_open {
+            let act = self
+                .library_ui
+                .render_modal(ctx, &mut self.editor, self.connected.is_some(), p);
+            self.handle_library_actions(ctx, act);
+        }
+
         // Native serial port picker
         #[cfg(not(target_arch = "wasm32"))]
         if self.port_picker_open {
@@ -920,7 +1603,7 @@ impl RustPlugApp {
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(true)
-                .default_width(420.0)
+                .default_width(440.0)
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
                         ui.label("Choose the USB-serial port connected to your RT-950 Pro:");
@@ -954,7 +1637,51 @@ impl RustPlugApp {
             }
             if let Some(port_name) = chosen {
                 self.port_picker_open = false;
+                self.firmware_ui.selected_port = port_name.clone();
                 self.worker.send(WorkerCmd::ConnectNativeSerial(port_name));
+            }
+        }
+
+        // Native Bluetooth BLE radio picker
+        #[cfg(all(not(target_arch = "wasm32"), feature = "native-ble"))]
+        if self.ble_picker_open {
+            let mut open = true;
+            let mut chosen_id: Option<String> = None;
+            egui::Window::new("Select Bluetooth RT-950 Pro (BT513)")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(true)
+                .default_width(440.0)
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Ensure Bluetooth is enabled on your radio (MENU 0 6 / F6):");
+                        if ui.button("Scan Again").clicked() {
+                            self.worker.send(WorkerCmd::ScanBle);
+                        }
+                    });
+                    ui.separator();
+                    if self.ble_devices.is_empty() {
+                        ui.label("No advertising BLE radios found yet.");
+                    } else {
+                        for dev in &self.ble_devices {
+                            ui.horizontal(|ui| {
+                                let rssi_txt = dev
+                                    .rssi
+                                    .map(|r| format!(" ({r} dBm)"))
+                                    .unwrap_or_default();
+                                if ui.button(format!("{}{rssi_txt}", dev.name)).clicked() {
+                                    chosen_id = Some(dev.id.clone());
+                                }
+                            });
+                        }
+                    }
+                });
+            if !open {
+                self.ble_picker_open = false;
+            }
+            if let Some(id) = chosen_id {
+                self.ble_picker_open = false;
+                self.worker.send(WorkerCmd::ConnectNativeBle(id));
             }
         }
 
@@ -1322,43 +2049,67 @@ impl RustPlugApp {
     }
 
     fn render_about(&mut self, ctx: &egui::Context, p: Palette) {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.add_space(8.0);
-            theme::card_frame(p).show(ui, |ui| {
-                theme::wordmark(ui, p, 36.0);
-                ui.add_space(10.0);
-                ui.label(
-                    "RustPlug is an independent, 100% pure-Rust codeplug studio for the Radtel RT-950 Pro \
-                     running open-source Ferrite firmware.",
-                );
-                ui.add_space(10.0);
-                egui::Grid::new("about_dl").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
-                    ui.label(RichText::new("Version").color(p.sub));
-                    ui.label("0.1.0 (egui / eframe — WebAssembly & Native Rust)");
-                    ui.end_row();
+        egui::CentralPanel::default()
+            .frame(Frame::new().fill(p.bg).inner_margin(Margin::same(20)))
+            .show(ctx, |ui| {
+                theme::card_frame(p).show(ui, |ui| {
+                    theme::wordmark(ui, p, 36.0);
+                    ui.add_space(10.0);
+                    ui.label(
+                        "RustPlug is an independent, 100% pure-Rust Console, Firmware Builder/Packager, and \
+                         Hardware Simulator for the Radtel RT-950 Pro running open-source Ferrite firmware.",
+                    );
+                    ui.add_space(12.0);
+                    egui::Grid::new("about_dl").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
+                        ui.label(RichText::new("Studio Version").color(p.sub));
+                        ui.label("0.2.0 (100% Rust — Native Windows/Linux/macOS + WebAssembly)");
+                        ui.end_row();
 
-                    ui.label(RichText::new("Protocol").color(p.sub));
-                    ui.label("Ferrite link protocol 1, reusing ferrite-core and ferrite-app directly in Rust");
-                    ui.end_row();
+                        if let Some(conn) = &self.connected {
+                            ui.label(RichText::new("Connected Radio").color(p.sub));
+                            ui.label(format!("{} · Ferrite {} ({})", conn.label, conn.firmware, conn.build));
+                            ui.end_row();
 
-                    ui.label(RichText::new("Connections").color(p.sub));
-                    ui.label("Programming cable (Web Serial / serialport, 115200 8N1) and Bluetooth (Web Bluetooth / btleplug, FFE0/FFE1)");
-                    ui.end_row();
+                            if let Some(uid) = &conn.uid_text {
+                                ui.label(RichText::new("Radio ID (20-char Base32)").color(p.sub));
+                                ui.monospace(uid);
+                                ui.end_row();
+                            }
 
-                    ui.label(RichText::new("Never").color(p.sub));
-                    ui.label("Keys PTT, writes calibration, or touches MCU option bytes");
-                    ui.end_row();
+                            if let Some(lay) = conn.layouts {
+                                ui.label(RichText::new("SPI Storage Layout").color(p.sub));
+                                ui.label(format!("Chip v{} / Firmware expects v{}", lay.chip, lay.firmware));
+                                ui.end_row();
+                            }
+                        }
 
-                    ui.label(RichText::new("Licence").color(p.sub));
-                    ui.label("PolyForm Noncommercial 1.0.0 · Built on FerriteFW crates (copyright 2026 Alex Harvey)");
-                    ui.end_row();
+                        ui.label(RichText::new("Protocol").color(p.sub));
+                        ui.label(
+                            "Ferrite Link Protocol v1 (Channels, Zones, Presets, Settings, ACARS, DTMF, Live View, 12 kHz Audio, APRS, Pager, Satellites, SSTV, Event Log, Terminal & Bootloader)",
+                        );
+                        ui.end_row();
+
+                        ui.label(RichText::new("Firmware Pipeline").color(p.sub));
+                        ui.label(
+                            "ARM Cortex-M4F (thumbv7em-none-eabihf) builder, pure-Rust ELF→.bin→.btf→.ffw packager, 5 SPI flash parts generator, Si4732 SSB bundler, and in-process SimCore",
+                        );
+                        ui.end_row();
+
+                        ui.label(RichText::new("Safety Guarantees").color(p.sub));
+                        ui.label(
+                            "Never keys remote PTT; never touches Calibration (0x00F000) or Stock Update Area (0x300000+); backup-first + dry-run + readback-verified writes",
+                        );
+                        ui.end_row();
+
+                        ui.label(RichText::new("Licence").color(p.sub));
+                        ui.label("PolyForm Noncommercial 1.0.0 · Built on FerriteFW crates (copyright 2026 Alex Harvey)");
+                        ui.end_row();
+                    });
                 });
             });
-        });
     }
 }
 
-/// Large clickable transport option card for the welcome modal (`.way`).
 fn way_card(
     ui: &mut egui::Ui,
     title: &str,
@@ -1374,7 +2125,7 @@ fn way_card(
             .fill(fill)
             .stroke(Stroke::new(if primary { 1.5_f32 } else { 1.0_f32 }, border))
             .corner_radius(CornerRadius::same(10))
-            .inner_margin(Margin::symmetric(14, 12))
+            .inner_margin(Margin::symmetric(14, 10))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(RichText::new(title).strong().size(15.0).color(if primary { p.blue } else { p.text }));
@@ -1403,10 +2154,26 @@ impl eframe::App for RustPlugApp {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let p = Palette::of(self.theme_mode);
-        self.poll_events();
+        self.poll_events(ctx);
         self.handle_shortcuts(ctx);
         self.render_sidebar(ctx, p);
         self.render_connection_bar(ctx, p);
+
+        // Toggle Live View polling automatically when entering/leaving `Section::LiveView`:
+        if self.section != self.prev_section {
+            let now_live = self.section == Section::LiveView;
+            let was_live = self.prev_section == Section::LiveView;
+            if now_live != was_live && self.connected.is_some() {
+                self.worker.send(WorkerCmd::SetLivePolling {
+                    active: now_live,
+                    with_items: self.live_ui.with_items,
+                });
+            }
+            if self.section == Section::Sstv && self.sstv_ui.slots.is_empty() && self.connected.is_some() {
+                self.worker.send(WorkerCmd::ReadSstv);
+            }
+            self.prev_section = self.section;
+        }
 
         let connected = self.connected.is_some();
         let busy = self.busy.is_some();
@@ -1417,6 +2184,9 @@ impl eframe::App for RustPlugApp {
                     let act = self.channels_ui.render(ctx, &mut self.editor, &self.issues, p);
                     if act.dirty {
                         self.recompute_lint();
+                    }
+                    if act.open_library {
+                        self.library_modal_open = true;
                     }
                     if let Some(s) = act.status {
                         self.notice_line = Some(s);
@@ -1450,6 +2220,13 @@ impl eframe::App for RustPlugApp {
                     if act.dirty {
                         self.recompute_lint();
                     }
+                    if let Some(zname) = act.open_library {
+                        if !zname.is_empty() {
+                            self.library_ui.zone_name = zname.clone();
+                            self.library_ui.near_zone_override = zname;
+                        }
+                        self.library_modal_open = true;
+                    }
                     if let Some(e) = act.error {
                         self.error_line = Some(e);
                     }
@@ -1476,20 +2253,410 @@ impl eframe::App for RustPlugApp {
                             Some(presets::plan(&self.editor.base_presets, &self.editor.presets));
                     }
                 }
+                ChannelsSubTab::Library => {
+                    let act = self.library_ui.render_tab(ctx, &mut self.editor, connected, p);
+                    self.handle_library_actions(ctx, act);
+                }
             },
-            Section::RadioSettings => {
-                let act = self.settings_ui.render(ctx, &mut self.editor, connected, busy, p);
+
+            Section::LiveView => {
+                let act = self.live_ui.render(ctx, self.connected.as_ref(), busy, p);
+                for (name, action) in act.press_keys {
+                    self.worker.send(WorkerCmd::PressKey { name, action });
+                }
+                if act.knob_delta != 0 {
+                    self.worker.send(WorkerCmd::TurnKnob(act.knob_delta));
+                }
+                if let Some(tune_req) = act.tune {
+                    self.dispatch_tune(tune_req);
+                }
+                if act.open_library {
+                    self.library_modal_open = true;
+                }
+                if act.refresh_once {
+                    self.worker.send(WorkerCmd::RefreshLiveOnce {
+                        with_items: self.live_ui.with_items,
+                    });
+                }
+                if let Some(rate) = act.set_baud {
+                    self.worker.send(WorkerCmd::SetCableBaud(rate));
+                }
+                if let Some(on) = act.set_audio {
+                    self.worker.send(WorkerCmd::SetAudio(on));
+                }
+                if let Some((fname, wav)) = act.save_wav {
+                    file_io::save_bytes_file(fname, "12 kHz PCM WAV Audio", "wav", wav, self.file_tx.clone(), ctx.clone());
+                }
+                if let Some((fname, png)) = act.save_png {
+                    file_io::save_bytes_file(fname, "PNG Screenshot", "png", png, self.file_tx.clone(), ctx.clone());
+                }
                 if let Some(e) = act.error {
                     self.error_line = Some(e);
                 }
-                if act.request_write_settings {
-                    if let (Some((br, be)), Some((wr, we))) =
-                        (&self.editor.base_settings, &self.editor.settings)
-                    {
-                        self.settings_write_review = Some(settings::plan(br, be, wr, we));
-                    }
+                if let Some(n) = act.notice {
+                    self.notice_line = Some(n);
                 }
             }
+
+            Section::RadioSettings => match self.set_sub {
+                SettingsSubTab::RadioSettings => {
+                    let act = self.settings_ui.render(ctx, &mut self.editor, connected, busy, p);
+                    if let Some(e) = act.error {
+                        self.error_line = Some(e);
+                    }
+                    if act.request_write_settings {
+                        if let (Some((br, be)), Some((wr, we))) =
+                            (&self.editor.base_settings, &self.editor.settings)
+                        {
+                            self.settings_write_review = Some(settings::plan(br, be, wr, we));
+                        }
+                    }
+                }
+                SettingsSubTab::DtmfMemories => {
+                    let act = self.dtmf_ui.render(ctx, connected, busy, p);
+                    if act.read {
+                        self.worker.send(WorkerCmd::ReadDtmf);
+                    }
+                    if let Some(list) = act.write {
+                        self.worker.send(WorkerCmd::WriteDtmf(list));
+                    }
+                    if let Some(e) = act.error {
+                        self.error_line = Some(e);
+                    }
+                }
+            },
+
+            Section::Aprs => {
+                let s_rec: Vec<u8> = self
+                    .editor
+                    .settings
+                    .as_ref()
+                    .map(|(r, _)| r.clone())
+                    .unwrap_or_default();
+                let act = self.aprs_ui.render(ctx, &s_rec, connected, busy, p);
+                if act.refresh_aprs {
+                    self.worker.send(WorkerCmd::ReadAprsAll);
+                }
+                if let Some((to, text)) = act.send_msg {
+                    self.worker.send(WorkerCmd::SendAprsMsg { to, text });
+                }
+                if let Some((inbound, peer, text)) = act.delete_msg {
+                    self.worker.send(WorkerCmd::DeleteAprsMsg { inbound, peer, text });
+                }
+                if act.read_quick {
+                    self.worker.send(WorkerCmd::ReadQuick);
+                }
+                if let Some(q) = act.write_quick {
+                    self.worker.send(WorkerCmd::WriteQuick(q));
+                }
+                if act.read_waypoints {
+                    self.worker.send(WorkerCmd::ReadWaypoints);
+                }
+                if let Some((old, want)) = act.write_waypoints {
+                    self.worker.send(WorkerCmd::WriteWaypoints { old, want });
+                }
+                if act.import_waypoints_csv {
+                    file_io::pick_text_file(
+                        TextPickKind::WaypointsCsv,
+                        "Import Waypoints CSV",
+                        "CSV (.csv)",
+                        &["csv"],
+                        self.file_tx.clone(),
+                        ctx.clone(),
+                    );
+                }
+                if let Some(csv) = act.export_waypoints_csv {
+                    file_io::save_text_file(
+                        "rt950pro-waypoints.csv".into(),
+                        "Waypoints CSV",
+                        "csv",
+                        csv,
+                        self.file_tx.clone(),
+                        ctx.clone(),
+                    );
+                }
+                if let Some((save, del)) = act.write_contacts {
+                    self.worker.send(WorkerCmd::WriteContacts { save, del });
+                }
+                if act.import_contacts_csv {
+                    file_io::pick_text_file(
+                        TextPickKind::ContactsCsv,
+                        "Import APRS Contacts CSV",
+                        "CSV (.csv)",
+                        &["csv"],
+                        self.file_tx.clone(),
+                        ctx.clone(),
+                    );
+                }
+                if let Some(csv) = act.export_contacts_csv {
+                    file_io::save_text_file(
+                        "rt950pro-contacts.csv".into(),
+                        "Contacts CSV",
+                        "csv",
+                        csv,
+                        self.file_tx.clone(),
+                        ctx.clone(),
+                    );
+                }
+                if let Some((settings_rec, base_rec, base_ex, want_rec, want_ex)) = act.write_aprs_settings {
+                    self.worker.send(WorkerCmd::WriteAprsSettings {
+                        settings_rec,
+                        base_rec,
+                        base_ex,
+                        want_rec,
+                        want_ex,
+                    });
+                }
+                if let Some(n) = act.notice {
+                    self.notice_line = Some(n);
+                }
+                if let Some(e) = act.error {
+                    self.error_line = Some(e);
+                }
+            }
+
+            Section::Decoders => {
+                let act = self.decoders_ui.render(
+                    ctx,
+                    &self.activity_ui.records,
+                    &mut self.editor,
+                    connected,
+                    busy,
+                    p,
+                );
+                if act.refresh_log {
+                    self.worker.send(WorkerCmd::ReadEventLog);
+                }
+                if act.read_pager_names {
+                    self.worker.send(WorkerCmd::ReadPagerNames);
+                }
+                if let Some(want) = act.write_pager_names {
+                    self.worker.send(WorkerCmd::WritePagerNames(want));
+                }
+                if let Some((fname, csv)) = act.export_csv {
+                    file_io::save_text_file(fname, "CSV", "csv", csv, self.file_tx.clone(), ctx.clone());
+                }
+                if let Some(n) = act.notice {
+                    self.notice_line = Some(n);
+                }
+                if let Some(e) = act.error {
+                    self.error_line = Some(e);
+                }
+            }
+
+            Section::Satellites => {
+                let act = self.satellites_ui.render(ctx, connected, busy, p);
+                if act.read {
+                    self.worker.send(WorkerCmd::ReadSatellites);
+                }
+                if let Some((records, decl_tenths, file_built, now_unix)) = act.write {
+                    self.worker.send(WorkerCmd::WriteSatellites {
+                        records,
+                        decl_tenths,
+                        file_built,
+                        now_unix,
+                    });
+                }
+                if let Some(ts) = act.sync_clock {
+                    self.worker.send(WorkerCmd::SyncClock(ts));
+                }
+                if act.import_catalog_json {
+                    file_io::pick_text_file(
+                        TextPickKind::SatelliteCatalogJson,
+                        "Open satellites-1 sats.json Catalog",
+                        "Satellites JSON (.json)",
+                        &["json"],
+                        self.file_tx.clone(),
+                        ctx.clone(),
+                    );
+                }
+                if let Some(n) = act.notice {
+                    self.notice_line = Some(n);
+                }
+                if let Some(e) = act.error {
+                    self.error_line = Some(e);
+                }
+            }
+
+            Section::Sstv => {
+                let act = self.sstv_ui.render(ctx, self.connected.as_ref(), busy, p);
+                if act.read_slots {
+                    self.worker.send(WorkerCmd::ReadSstv);
+                }
+                if act.pick_send_image {
+                    file_io::pick_binary_file(
+                        BinaryPickKind::SstvPicture,
+                        "Select PNG or JPEG Image for SSTV Slot 0",
+                        "Images (.png, .jpg, .jpeg)",
+                        &["png", "jpg", "jpeg"],
+                        self.file_tx.clone(),
+                        ctx.clone(),
+                    );
+                }
+                if let Some((rgb565, file_name, now_unix)) = act.write_slot0 {
+                    self.worker.send(WorkerCmd::WriteSstv {
+                        slot: 0,
+                        rgb565,
+                        file_name,
+                        now_unix,
+                    });
+                }
+                if let Some((fname, png)) = act.save_png {
+                    file_io::save_bytes_file(fname, "SSTV PNG", "png", png, self.file_tx.clone(), ctx.clone());
+                }
+                if let Some(e) = act.error {
+                    self.error_line = Some(e);
+                }
+            }
+
+            Section::Firmware => {
+                let act = self.firmware_ui.render(
+                    ctx,
+                    self.connected.as_ref(),
+                    #[cfg(not(target_arch = "wasm32"))]
+                    &self.ports,
+                    busy,
+                    p,
+                );
+                #[cfg(not(target_arch = "wasm32"))]
+                if act.refresh_ports {
+                    self.worker.send(WorkerCmd::RefreshPorts);
+                }
+                if act.pick_ffw {
+                    file_io::pick_binary_file(
+                        BinaryPickKind::FirmwareFfwOrBtf,
+                        "Select Ferrite .ffw Archive or .btf Image",
+                        "Firmware (.ffw, .btf)",
+                        &["ffw", "btf"],
+                        self.file_tx.clone(),
+                        ctx.clone(),
+                    );
+                }
+                if act.pick_ssb_stock_btf {
+                    file_io::pick_binary_file(
+                        BinaryPickKind::StockSsbBtf,
+                        "Select Stock .BTF Containing Si4732 SSB Patch",
+                        "Stock Firmware (.btf, .BTF, .bin)",
+                        &["btf", "BTF", "bin"],
+                        self.file_tx.clone(),
+                        ctx.clone(),
+                    );
+                }
+                if act.pick_reader_btf {
+                    file_io::pick_binary_file(
+                        BinaryPickKind::ReaderBtf,
+                        "Select Read-Only Backup Image (ferrite-reader.btf)",
+                        "Reader Firmware (.btf)",
+                        &["btf"],
+                        self.file_tx.clone(),
+                        ctx.clone(),
+                    );
+                }
+                if act.pick_backup_bin {
+                    file_io::pick_binary_file(
+                        BinaryPickKind::WholeChipBackupBin,
+                        "Select Saved Whole-Chip Factory Backup (.bin)",
+                        "Whole-Chip Backup (.bin)",
+                        &["bin"],
+                        self.file_tx.clone(),
+                        ctx.clone(),
+                    );
+                }
+                if act.pick_stock_btf {
+                    file_io::pick_binary_file(
+                        BinaryPickKind::StockBtf,
+                        "Select Stock Firmware Image (.BTF)",
+                        "Stock Firmware (.btf, .BTF)",
+                        &["btf", "BTF"],
+                        self.file_tx.clone(),
+                        ctx.clone(),
+                    );
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some((port_name, ffw_bytes, dev_unsigned)) = act.flash_update {
+                    self.worker.send(WorkerCmd::RunFirmwareUpdate {
+                        port_name,
+                        ffw_bytes,
+                        dev_unsigned,
+                    });
+                }
+                if act.run_migration {
+                    self.worker.send(WorkerCmd::RunLayoutMigration);
+                }
+                if let Some(stock_btf) = act.send_ssb_live {
+                    self.worker.send(WorkerCmd::WriteSsbLive(stock_btf));
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some((port_name, reader_btf, stamp)) = act.run_stock_backup {
+                    self.worker.send(WorkerCmd::RunStockBackup {
+                        port_name,
+                        reader_btf,
+                        stamp,
+                    });
+                }
+                if let Some((fname, bytes)) = act.save_mandatory_backup {
+                    file_io::save_mandatory_backup_bin(fname, bytes, self.file_tx.clone(), ctx.clone());
+                }
+                if let Some((backup_bin, backup_name, confirmed_uid, stock_btf)) = act.run_stock_restore {
+                    self.worker.send(WorkerCmd::RunStockRestore {
+                        backup_bin,
+                        backup_name,
+                        confirmed_uid,
+                        stock_btf,
+                    });
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some((flavour, ferrite_dir)) = act.build_arm {
+                    self.worker.send(WorkerCmd::BuildArmFirmware { flavour, ferrite_dir });
+                }
+                if let Some((fname, filt, ext, bytes)) = act.save_bytes {
+                    file_io::save_bytes_file(fname, filt, ext, bytes, self.file_tx.clone(), ctx.clone());
+                }
+                if let Some(n) = act.notice {
+                    self.notice_line = Some(n);
+                }
+                if let Some(e) = act.error {
+                    self.error_line = Some(e);
+                }
+            }
+
+            Section::Simulator => {
+                let connected_to_sim = self
+                    .connected
+                    .as_ref()
+                    .is_some_and(|c| c.label.contains("SimCore"));
+                let act = self.simulator_ui.render(ctx, connected_to_sim, p);
+                if let Some(sim_arc) = act.connect_studio {
+                    self.worker.send(WorkerCmd::ConnectSim(sim_arc));
+                }
+                if let Some((fname, png)) = act.save_png {
+                    file_io::save_bytes_file(fname, "Simulator Screenshot", "png", png, self.file_tx.clone(), ctx.clone());
+                }
+                if let Some(e) = act.error {
+                    self.error_line = Some(e);
+                }
+            }
+
+            Section::ActivityLog => {
+                let act = self.activity_ui.render(ctx, connected, busy, p);
+                if act.refresh {
+                    self.worker.send(WorkerCmd::ReadEventLog);
+                }
+                if let Some((fname, csv)) = act.export_csv {
+                    file_io::save_text_file(fname, "Event Log CSV", "csv", csv, self.file_tx.clone(), ctx.clone());
+                }
+            }
+
+            Section::Terminal => {
+                let act = self.terminal_ui.render(ctx, self.connected.as_ref(), busy, p);
+                if let Some(line) = act.send_cmd {
+                    self.worker.send(WorkerCmd::SendTerminalCmd(line));
+                }
+                if let Some((fname, txt)) = act.save_log {
+                    file_io::save_text_file(fname, "Terminal Log", "txt", txt, self.file_tx.clone(), ctx.clone());
+                }
+            }
+
             Section::Linter => {
                 let act = self.lint_ui.render(ctx, &mut self.editor, &self.issues, p);
                 if act.dirty || act.region_changed {
@@ -1511,6 +2678,7 @@ impl eframe::App for RustPlugApp {
                     self.ch_sub = ChannelsSubTab::Presets;
                 }
             }
+
             Section::Codeplugs => {
                 let act = self.codeplug_ui.render(ctx, &mut self.editor, p);
                 if act.dirty {
@@ -1549,6 +2717,7 @@ impl eframe::App for RustPlugApp {
                     }
                 }
             }
+
             Section::About => self.render_about(ctx, p),
         }
 

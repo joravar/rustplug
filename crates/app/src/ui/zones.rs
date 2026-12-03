@@ -9,6 +9,7 @@ use crate::theme::{self, Palette};
 #[derive(Default)]
 pub struct ZoneUiActions {
     pub dirty: bool,
+    pub open_library: Option<String>,
     pub inspect_channel: Option<u16>,
     pub filter_zone_in_channels: Option<u16>,
     pub error: Option<String>,
@@ -70,6 +71,19 @@ impl ZonesUiState {
                         }
                     }
                 });
+                ui.add_space(4.0);
+                if ui
+                    .button("📚 Add Zone / Channels from Library…")
+                    .on_hover_text("Populate a zone from FRS/GMRS/MURS/Marine/NOAA sets or Near-Me Airports/Repeaters")
+                    .clicked()
+                {
+                    let zname = self
+                        .selected
+                        .and_then(|s| editor.table.zones.get(s))
+                        .map(|z| z.name.clone())
+                        .unwrap_or_default();
+                    actions.open_library = Some(zname);
+                }
                 ui.separator();
 
                 egui::ScrollArea::vertical().show(ui, |ui| {

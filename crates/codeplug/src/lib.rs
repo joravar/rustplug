@@ -2,6 +2,7 @@
 //! and modular Zone Packs.
 
 pub mod archive;
+pub mod catalog;
 pub mod diff;
 pub mod packs;
 
@@ -9,7 +10,14 @@ use ferrite_console_core::plan::Set;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-pub use archive::{is_zip, read_codeplug_bytes, read_ferrite_zip, write_ferrite_zip, CodeplugArchive};
+pub use archive::{
+    is_zip, read_codeplug_bytes, read_ferrite_zip, write_ferrite_zip, ArchiveContact,
+    CodeplugArchive,
+};
+pub use catalog::{
+    bundled_library_packs, bundled_near_sites, bundled_satellites, decode_columnar_tile,
+    parse_repeater_csv, query_sites_near, DecodedSite, LibraryPack, BUNDLED_SATS_JSON,
+};
 pub use diff::{
     apply_selective_merge, compare_sets, ChannelDiffRow, CodeplugDiff, DiffKind, MatchMode,
     MergeDecision, MergeReport,

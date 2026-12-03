@@ -13,7 +13,10 @@ native-ble = ["dep:btleplug", "dep:uuid"]
 
 [dependencies]
 ferrite-console-core.workspace = true
+ferrite-core.workspace = true
 futures = "0.3"
+rustplug-fw-studio.workspace = true
+serde.workspace = true
 thiserror.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

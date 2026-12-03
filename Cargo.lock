@@ -1549,6 +1549,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -2768,9 +2770,11 @@ dependencies = [
  "egui",
  "egui_extras",
  "ferrite-console-core",
+ "ferrite-core",
  "futures",
  "rfd",
  "rustplug-codeplug",
+ "rustplug-fw-studio",
  "rustplug-link-io",
  "rustplug-lint",
  "serde",
@@ -2793,14 +2797,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustplug-fw-studio"
+version = "0.1.0"
+dependencies = [
+ "ferrite-app",
+ "ferrite-console-core",
+ "ferrite-core",
+ "ferrite-store",
+ "ferrite-ui",
+ "flate2",
+ "image",
+ "minisign-verify",
+ "png",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "rustplug-link-io"
 version = "0.1.0"
 dependencies = [
  "btleplug",
  "ferrite-console-core",
+ "ferrite-core",
  "futures",
  "gloo-timers",
  "js-sys",
+ "rustplug-fw-studio",
+ "serde",
  "serialport",
  "thiserror 2.0.21",
  "tokio",

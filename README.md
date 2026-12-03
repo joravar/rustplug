@@ -1,25 +1,31 @@
 # RustPlug
 
-A 100% pure-Rust codeplug studio for the **Radtel RT-950 Pro** running open-source **Ferrite** firmware, built with `egui` / `eframe` for both **desktop browsers (WebAssembly)** and **native desktop**.
+A 100% pure-Rust **Console, Firmware Builder/Packager, and Hardware Simulator** for the **Radtel RT-950 Pro** running open-source **Ferrite** firmware, built with `egui` / `eframe` for **native Windows / Linux / macOS** and **desktop browsers (WebAssembly)** — with zero JavaScript, TypeScript, Node, or Python required.
 
-## Features
+## Complete Feature Matrix
 
-- **Zero JS / TS / Node / Tauri:** Single Cargo workspace compiling to native desktop (`cargo run -p rustplug`) and Chrome/Edge WebAssembly (`trunk serve`).
-- **Real Hardware Transports (`crates/link-io`):**
-  - Browser **Web Serial** (`navigator.serial`) & **Web Bluetooth** (`navigator.bluetooth`, FFE0/FFE1 + FF31 unlock) via pure-Rust `wasm-bindgen`.
-  - Native USB-serial (`serialport`, zero `libudev` needed) & optional native Bluetooth (`btleplug`, `--features native-ble`).
-  - Built-in **Demo Radio** running Ferrite's real radio-side store & validator offline.
-  - **Safety-first writes:** Mandatory fresh pre-write backup, dry-run review through Ferrite's real radio validator, batched `WRITE_MANY` inside `BEGIN`..`END` (always sending `END`), readback verification, and one-click Rollback.
-- **4,000-Channel Codeplug Studio (`crates/app`):**
-  - O(1) virtualized `egui_extras::TableBuilder` channel table with collapsible empty-slot gap rows, multi-row Shift+Click selection, bulk editing, `core::arrange` reordering/renumbering, full channel inspector, and 100-step Undo/Redo (`Ctrl+Z` / `Ctrl+Shift+Z`).
-  - Dedicated **Zones** (256-ch cap progress, reorder, priority slots), **Range Presets** (with skip lists), and **Radio Settings** (3-way-merged writes) editors.
-  - **CHIRP CSV** import (New Zone / Merge / Replace) & export via `rfd`, plus auto-saved local drafts via `eframe::Storage`.
-- **Regional RF Codeplug Linter (`crates/lint`):**
-  - ITU Region 1 / 2 / 3 band-plan checks, Airband/NOAA/FM-Broadcast TX guardrails, Airband AM mode check, repeater missing-tone & unusual-offset warnings, exact RF duplicates, name normalization, zone capacity, and orphan priority/home checks—with inline channel badges and one-click undoable fixes (*Fix All Safe* & per-issue *Fix*).
-- **`.ferrite` v2 Archives, Diff/Merge & Modular Zone Packs (`crates/codeplug`):**
-  - Full `.ferrite` v2 zip read/write 100% compatible with upstream Ferrite Console (preserving extra parts losslessly).
-  - Side-by-side **Diff & Selective Merge** supporting both **Slot #** and **Semantic RF** matching (*Keep* / *Take* / *Append to free slots*).
-  - Reusable **Modular Zone Packs** persisted locally and shareable as `.rustplug-pack.json`.
+### 1. Firmware Studio & In-Process Hardware Simulator (`crates/fw-studio`)
+- **ARM Cortex-M4F Firmware Builder (`thumbv7em-none-eabihf`):** Build all 6 firmware flavours (`tx`, `rx`, `tx-bench`, `bringup`, `ferrite-reader`, `ferrite-restorer`) directly from GUI or `rustplug-fw` CLI, with pure-Rust 32-bit ELF (`PT_LOAD`) → flat `.bin` extraction (no external `llvm-objcopy` required).
+- **Pure-Rust `.btf` & `.ffw` Packager + SPI Parts Generator:** Generates all 5 SPI flash assets (`FTXT` `text.bin`, `FLGO` `logo.bin`, `FVTP` `vt100.bin`, `FDIC` `words.bin`, and `FAIR` `airlines.bin`), packs bootloader `.btf` images and self-verified `.ffw` update archives, and checks Minisign signatures.
+- **Si4732 HF SSB / CW Patch Extractor & Bundler:** Extracts the Silicon Labs Si4732 SSB patch from stock `.BTF` firmware either to bundle into `.ffw` or upload live to a running Ferrite radio over `SSB_WRITE`.
+- **Update, First-Time Install & Back to Stock:**
+  - **Update:** Stock UART bootloader flasher (`115200 8N1`), Layout 2 → Layout 3 automatic SPI flash migration (`Finish the update…`), and `.ffw` SPI parts writer.
+  - **First-Time Install:** 3-step backup-first wizard (`ferrite-reader.btf` → whole-chip `fdumpz` dump + calibration/region CRC-32 checks + live MCU SSB extraction → mandatory `.bin` save gate → `.ffw` install).
+  - **Back to Stock:** `STOCK_RESTORE` over USB cable with `never_written` calibration/update-area guard, per-range CRC verification, UID confirmation on renamed backups, and marker-padded stock `.BTF` flashing.
+- **Pixel-Exact RT-950 Pro Hardware Simulator (`SimCore`):** Runs the real RT-950 Pro firmware (`ferrite-app`, `ferrite-ui`, `ferrite-store`, `FakeRadio`) inside the GUI with clickable front-panel keys, mouse-wheel rotary knob, 15 RF/hardware event triggers (APRS Msg, Weather SAME Alert, GPS, Bluetooth, Broadcast FM RDS, Crossband, etc.), PNG screenshot export, and **1-click live Studio connection** (`SimAsyncTransport`).
+
+### 2. Full Ferrite Console Parity (`crates/link-io`, `crates/codeplug`, `crates/app`, `crates/lint`)
+- **All Hardware & Virtual Transports:** Native USB-serial (`115200` / `230400` high-speed switch), Native Bluetooth LE (`btleplug` `0xFFE0`/`0xFFE1` + `0xFF31` unlock), Browser Web Serial & Web Bluetooth (`wasm32`), Live Hardware Simulator (`SimCore`), and in-memory `DemoRadio`.
+- **Live View & 12 kHz Receive Audio:** Real-time 240×320 radio screen (`Home` 3-slot cards + S-meter + RDS, `Menu`/`Group` rows, `Popup`/`Toast`, `Hints`, and exact `LINK-19.5` `Item` geometry; compact delta subscription over BLE), interactive keypad + knob + macro runner (never keys remote PTT), direct VFO Slot A/B/C tuner, **12 kHz µ-law Receive Audio (`Listen`)** via native Windows `winmm` audio + **16-bit PCM `.wav` recorder**, and PNG screenshot export.
+- **Channels, Zones, Range Presets & Add from Library:**
+  - Virtualized 4,000-channel table, bulk edit bar, channel inspector, 100-step Undo/Redo, and CHIRP CSV import/export.
+  - **Add from Library** (in both Channels & Zones + dedicated sub-tab): bundled US, Canada, International, and Quick channel sets; **Near Me** search (`lat,lon`, Maidenhead grid square, NMEA GGA) over bundled & imported `columnar-1` tiles (`airports`, `repeaters`, `fcc`, `tafl`) + RepeaterBook CSV; **Crossband Repeater Helper**; 1-click Live Slot Tune; and auto-splitting zones > 256 channels.
+- **Radio Settings, Custom ACARS & DTMF Memories:** Full menu-mirrored settings with 3-way merge on write, **8 Custom Airband ACARS Frequencies** (`what::ACARS_OWN`), Crossband settings (`xb.*`), and **16 DTMF Memories** (`what::DTMF`).
+- **7-Tab APRS Studio:** Messages (inbox/outbox + live compose/send/delete), Quick Messages (9 slots + factory reset), Heard Stations, **Interactive Pan/Zoom Vector Map** (world coastlines + graticule + stations + waypoints), Waypoints (up to 2,032 + delta sync + CSV), Contacts (up to 1,016 + CSV), and APRS Settings (`MENU 0 5` + Auto-Reply + Retries).
+- **POCSAG Pager & Multi-Decoder Studio:** POCSAG Pager feed with capcode count sidebar, search, CSV export & inline `0 4 2` settings; **16 Pager Capcode Names** (`what::PAGER_NAME`); and live `SAME` / `DSC` / `AIS` / `DTMF` / `Selcall` feed.
+- **Amateur Satellites:** Bundled `sats.json` + Custom 3-line NORAD/Alpha-5 TLE builder, up to 32 radio picks, **WMM2025 magnetic declination**, UTC clock sync, auto-refresh on connect, and **Interactive 2-Orbit SGP4 Ground-Track & Footprint World Map + 48h Pass Predictor**.
+- **SSTV Pictures:** Read all 4 SPI flash slots (`0x15D000 + k * 0x29000`), view & save received `Robot 36` / `Martin M1` / `Scottie S1` / `PD90` / `PD120` images as PNG, and center-crop/upload any PNG/JPEG to Slot 0 (`320 × 256` `RGB565`) with CRC-32 verification.
+- **Event Log, Terminal, Regional RF Linter & 8-Part `.ferrite` v2 Codeplugs:** Full 8-source `LOG_READ` viewer with CSV export, interactive `LINE_CMDS` terminal, ITU Region 1/2/3 RF linter with 1-click fixes, 8-part `.ferrite` v2 zip read/write (`channels`, `presets`, `settings`, `aprs`, `contacts`, `quick`, `waypoints`, `dtmf`), Diff/Merge, Zone Packs, and About (with 20-char Base32 Radio UID).
 
 ## Quick Start
 
@@ -28,20 +34,20 @@ A 100% pure-Rust codeplug studio for the **Radtel RT-950 Pro** running open-sour
 git clone https://github.com/FerriteFW/console.git upstream/console && git -C upstream/console checkout 2b563d74b82698a1101b8b0e8395a1ef3d7e0d4d
 git clone https://github.com/FerriteFW/ferrite.git upstream/ferrite && git -C upstream/ferrite checkout dbc9bf3fec558ae063e39d1d20d9a20b2167efce
 
-# 2. Run all unit tests
+# 2. Run workspace unit tests
 cargo test
 
-# 3. Run native desktop app (Cable + Demo; add --features native-ble for native Bluetooth)
-cargo run -p rustplug
+# 3. Launch native desktop Studio (with Bluetooth LE)
+cargo run -p rustplug --features native-ble
 
-# 4. Or on Windows (MinGW / native GPU + COM + BLE helper)
+# 4. Or on Windows (native GPU + COM + BLE helper)
 run-windows.cmd --build
 
-# 5. Run in Chrome / Edge (Web Serial + Web Bluetooth + Demo)
-trunk serve
+# 5. Firmware packager & builder CLI
+cargo run -p rustplug-fw-studio --bin rustplug-fw -- help
 ```
 
 ## Licence & Attribution
 
 Licensed under **PolyForm Noncommercial 1.0.0** ([LICENSE.md](LICENSE.md)).
-Reuses unmodified protocol and radio-side validation crates from [FerriteFW](https://github.com/FerriteFW/ferrite) (copyright 2026 Alex Harvey). RustPlug is an independent noncommercial project and is not affiliated with or endorsed by FerriteFW.
+Reuses unmodified protocol, simulator, and radio-side validation crates from [FerriteFW](https://github.com/FerriteFW/ferrite) (copyright 2026 Alex Harvey). RustPlug is an independent noncommercial project and is not affiliated with or endorsed by FerriteFW.

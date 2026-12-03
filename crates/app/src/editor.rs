@@ -652,6 +652,23 @@ impl EditorState {
         }
         rows
     }
+
+    /// Add entries from the Channel Library (`FixedSet`s, Near-Me Airports/Repeaters/Sites, or Crossband)
+    /// into `self.table` with full undo support.
+    pub fn add_library_items(
+        &mut self,
+        items: &[ferrite_console_core::library::Item],
+        split_overfull: bool,
+    ) -> ferrite_console_core::library::Added {
+        let added = ferrite_console_core::library::add(items, &self.table, split_overfull);
+        if !added.channels.is_empty() || !added.zones.is_empty() {
+            self.push_undo();
+            self.table.zones.extend(added.zones.clone());
+            self.table.channels.extend(added.channels.clone());
+            self.table.channels.sort_by_key(|c| c.number);
+        }
+        added
+    }
 }
 
 #[cfg(test)]

@@ -1,6 +1,17 @@
+pub mod activity;
+pub mod aprs;
 pub mod channels;
 pub mod codeplug;
+pub mod decoders;
+pub mod dtmf;
+pub mod firmware;
+pub mod library;
 pub mod lint;
+pub mod live;
 pub mod presets;
+pub mod satellites;
 pub mod settings;
+pub mod simulator;
+pub mod sstv;
+pub mod terminal;
 pub mod zones;

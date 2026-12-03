@@ -56,8 +56,16 @@ pub fn list_serial_ports() -> Result<Vec<PortInfo>, LinkError> {
 fn format_open_error(name: &str, e: &serialport::Error) -> LinkError {
     use serialport::ErrorKind as K;
     let desc_lc = e.description.to_lowercase();
+    let access_denied_win = desc_lc.contains("access is denied");
     let denied = matches!(e.kind(), K::Io(ErrorKind::PermissionDenied)) || desc_lc.contains("permission denied");
     let busy = desc_lc.contains("busy");
+
+    if access_denied_win {
+        return LinkError::Transport(format!(
+            "{name} is already open in another app (such as Ferrite Console, a Chrome/Edge Web Serial tab, or CHIRP). Disconnect or close the other app and try again. ({})",
+            e.description
+        ));
+    }
 
     if denied {
         #[cfg(target_os = "linux")]
