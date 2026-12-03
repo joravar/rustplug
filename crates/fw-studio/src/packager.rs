@@ -409,7 +409,12 @@ pub fn build_arm_firmware(
     }
 
     let mut cmd = Command::new("cargo");
-    cmd.current_dir(ferrite_workspace);
+    cmd.current_dir(ferrite_workspace)
+        .env_remove("RUSTUP_TOOLCHAIN")
+        .env_remove("RUSTC")
+        .env_remove("RUSTDOC")
+        .env_remove("CARGO")
+        .env_remove("CARGO_TARGET_DIR");
     for arg in flavour.cargo_args() {
         cmd.arg(arg);
     }
@@ -467,7 +472,14 @@ pub fn build_arm_firmware(
         .clone()
         .map(|v| v.trim_start_matches('v').to_string())
         .unwrap_or_else(|| ferrite_core::VERSION.trim_start_matches('v').to_string());
-    let build_id = extract_build_id(&raw_bin, None);
+    let git_hint = Command::new("git")
+        .args(["rev-parse", "--short=7", "HEAD"])
+        .current_dir(ferrite_workspace)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    let build_id = extract_build_id(&raw_bin, git_hint.as_deref());
 
     let (parts, ffw, ffw_sha256) = if flavour.produces_ffw() {
         let p = generate_spi_parts(&build_id)?;
@@ -493,8 +505,8 @@ pub fn build_arm_firmware(
     })
 }
 
-/// Pure-Rust 32-bit little-endian ARM ELF (`PT_LOAD`) to flat binary converter (`objcopy -O binary`),
-/// eliminating any external dependency on `llvm-objcopy` or `arm-none-eabi-objcopy`!
+/// Pure-Rust 32-bit little-endian ARM ELF (`SHF_ALLOC` progbits sections mapped via `PT_LOAD` LMA)
+/// to flat binary converter — byte-for-byte identical to `llvm-objcopy -O binary` with zero external tools!
 pub fn elf32_to_flat_bin(elf: &[u8]) -> Result<Vec<u8>, String> {
     if elf.len() < 52 || &elf[0..4] != b"\x7FELF" {
         return Err("Not a valid ELF binary".into());
@@ -506,34 +518,84 @@ pub fn elf32_to_flat_bin(elf: &[u8]) -> Result<Vec<u8>, String> {
     let u32_at = |o: usize| u32::from_le_bytes([elf[o], elf[o + 1], elf[o + 2], elf[o + 3]]);
 
     let phoff = u32_at(28) as usize;
+    let shoff = u32_at(32) as usize;
     let phentsize = u16_at(42) as usize;
     let phnum = u16_at(44) as usize;
-    if phentsize < 32 || phoff + phentsize * phnum > elf.len() {
+    let shentsize = u16_at(46) as usize;
+    let shnum = u16_at(48) as usize;
+
+    if phnum > 0 && (phentsize < 32 || phoff.saturating_add(phentsize * phnum) > elf.len()) {
         return Err("Corrupt ELF program header table".into());
+    }
+    if shnum == 0 || shentsize < 40 || shoff.saturating_add(shentsize * shnum) > elf.len() {
+        return Err("Corrupt or missing ELF section header table".into());
     }
 
     const PT_LOAD: u32 = 1;
-    let mut segs: Vec<(u32, &[u8])> = Vec::new();
+    const SHT_NULL: u32 = 0;
+    const SHT_NOBITS: u32 = 8;
+    const SHF_ALLOC: u32 = 0x2;
+
+    #[derive(Clone, Copy)]
+    struct LoadPhdr {
+        offset: u32,
+        vaddr: u32,
+        paddr: u32,
+        filesz: u32,
+        memsz: u32,
+    }
+
+    let mut phdrs = Vec::new();
     for i in 0..phnum {
         let p = phoff + i * phentsize;
-        let p_type = u32_at(p);
-        let p_offset = u32_at(p + 4) as usize;
-        let p_paddr = u32_at(p + 12);
-        let p_filesz = u32_at(p + 16) as usize;
-        if p_type != PT_LOAD || p_filesz == 0 {
+        if u32_at(p) == PT_LOAD {
+            phdrs.push(LoadPhdr {
+                offset: u32_at(p + 4),
+                vaddr: u32_at(p + 8),
+                paddr: u32_at(p + 12),
+                filesz: u32_at(p + 16),
+                memsz: u32_at(p + 20),
+            });
+        }
+    }
+
+    // Match `llvm-objcopy -O binary`: include non-empty `SHF_ALLOC` sections with file contents (`sh_type != SHT_NOBITS`),
+    // placed at their LMA (`p_paddr + (sh_addr - p_vaddr)` from the enclosing `PT_LOAD` segment).
+    let mut secs: Vec<(u32, &[u8])> = Vec::new();
+    for i in 0..shnum {
+        let s = shoff + i * shentsize;
+        let sh_type = u32_at(s + 4);
+        let sh_flags = u32_at(s + 8);
+        let sh_addr = u32_at(s + 12);
+        let sh_offset = u32_at(s + 16);
+        let sh_size = u32_at(s + 20);
+        if sh_type == SHT_NULL || sh_type == SHT_NOBITS || (sh_flags & SHF_ALLOC) == 0 || sh_size == 0 {
             continue;
         }
         let data = elf
-            .get(p_offset..p_offset + p_filesz)
-            .ok_or_else(|| "ELF segment truncated".to_string())?;
-        segs.push((p_paddr, data));
+            .get(sh_offset as usize..(sh_offset as usize).saturating_add(sh_size as usize))
+            .ok_or_else(|| "ELF section truncated".to_string())?;
+
+        let lma = phdrs
+            .iter()
+            .find(|ph| {
+                sh_offset >= ph.offset
+                    && sh_offset.saturating_add(sh_size) <= ph.offset.saturating_add(ph.filesz)
+                    && sh_addr >= ph.vaddr
+                    && sh_addr.saturating_add(sh_size) <= ph.vaddr.saturating_add(ph.memsz)
+            })
+            .map(|ph| ph.paddr.wrapping_add(sh_addr.wrapping_sub(ph.vaddr)))
+            .unwrap_or(sh_addr);
+
+        secs.push((lma, data));
     }
-    if segs.is_empty() {
-        return Err("ELF contains no non-empty PT_LOAD segments".into());
+
+    if secs.is_empty() {
+        return Err("ELF contains no loadable SHF_ALLOC sections".into());
     }
-    segs.sort_by_key(|s| s.0);
-    let min_addr = segs[0].0;
-    let max_end = segs
+    secs.sort_by_key(|s| s.0);
+    let min_addr = secs[0].0;
+    let max_end = secs
         .iter()
         .map(|(addr, d)| *addr as usize + d.len())
         .max()
@@ -542,8 +604,8 @@ pub fn elf32_to_flat_bin(elf: &[u8]) -> Result<Vec<u8>, String> {
     if total_len > 2 * 1024 * 1024 {
         return Err(format!("Flat binary span too large ({total_len} bytes)"));
     }
-    let mut out = vec![0xFFu8; total_len];
-    for (addr, d) in segs {
+    let mut out = vec![0x00u8; total_len];
+    for (addr, d) in secs {
         let off = (addr - min_addr) as usize;
         out[off..off + d.len()].copy_from_slice(d);
     }
