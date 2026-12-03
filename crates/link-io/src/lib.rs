@@ -6,11 +6,14 @@
 //! - Optional native Bluetooth (`btleplug`, `--features native-ble`)
 //! - Browser Web Serial (`navigator.serial`) and Web Bluetooth (`navigator.bluetooth`) on `wasm32`
 
+pub mod bootloader;
 pub mod client;
+pub mod features;
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-ble"))]
 pub mod native_ble;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod native_serial;
+pub mod sim_transport;
 pub mod time;
 pub mod transport;
 #[cfg(target_arch = "wasm32")]
@@ -29,7 +32,14 @@ use ferrite_console_core::radioside::MAX_ZONES;
 use ferrite_console_core::session::{Answer, Session};
 use thiserror::Error;
 
+pub use bootloader::{
+    backup_stock_via_reader, flash_update_via_bootloader, migrate_layout_v2_to_v3,
+    restore_stock_over_cable, run_firmware_update_flow, write_ffw_spi_parts,
+    FirmwareUpdateOutcome, StockBackupOutcome,
+};
 pub use client::{AsyncLink, ConnectState, PendingAuth};
+pub use features::{ContactEntry, SatelliteRadioState, UnsolicitedFrame};
+pub use sim_transport::SimAsyncTransport;
 pub use transport::{AsyncTransport, DemoAsyncTransport, TransportEvent};
 
 pub const CLIENT_NAME: &str = "RustPlug";

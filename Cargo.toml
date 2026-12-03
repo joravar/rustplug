@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/fw-studio",
     "crates/link-io",
     "crates/codeplug",
     "crates/lint",
@@ -24,6 +25,7 @@ ferrite-store = { path = "upstream/ferrite/crates/ferrite-store" }
 minisign-verify = "0.3"
 
 # Internal RustPlug crates
+rustplug-fw-studio = { path = "crates/fw-studio" }
 rustplug-link-io = { path = "crates/link-io" }
 rustplug-codeplug = { path = "crates/codeplug" }
 rustplug-lint = { path = "crates/lint" }

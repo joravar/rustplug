@@ -43,6 +43,7 @@ pub struct PendingAuth {
     transport: Box<dyn AsyncTransport>,
     session: Session,
     pending: VecDeque<Answer>,
+    events: VecDeque<Answer>,
     last_tx_ms: f64,
     pub hello: Hello,
 }
@@ -58,7 +59,9 @@ impl PendingAuth {
             transport: self.transport,
             session: self.session,
             pending: self.pending,
+            events: self.events,
             last_tx_ms: self.last_tx_ms,
+            baud_rate: ferrite_console_core::timing::CABLE_BAUD,
             hello: self.hello,
             info: None,
         };
@@ -67,6 +70,7 @@ impl PendingAuth {
                 transport: link.transport,
                 session: link.session,
                 pending: link.pending,
+                events: link.events,
                 last_tx_ms: link.last_tx_ms,
                 hello: link.hello,
             };
@@ -79,6 +83,7 @@ impl PendingAuth {
                     transport: link.transport,
                     session: link.session,
                     pending: link.pending,
+                    events: link.events,
                     last_tx_ms: link.last_tx_ms,
                     hello: link.hello,
                 };
@@ -92,12 +97,14 @@ impl PendingAuth {
     }
 }
 
-/// Active, authorised async link session with an RT-950 Pro (or DemoRadio).
+/// Active, authorised async link session with an RT-950 Pro (or DemoRadio / SimCore).
 pub struct AsyncLink {
-    transport: Box<dyn AsyncTransport>,
-    session: Session,
-    pending: VecDeque<Answer>,
-    last_tx_ms: f64,
+    pub(crate) transport: Box<dyn AsyncTransport>,
+    pub(crate) session: Session,
+    pub(crate) pending: VecDeque<Answer>,
+    pub(crate) events: VecDeque<Answer>,
+    pub(crate) last_tx_ms: f64,
+    pub baud_rate: u32,
     pub hello: Hello,
     pub info: Option<Info>,
 }
@@ -136,7 +143,9 @@ impl AsyncLink {
             transport,
             session,
             pending: VecDeque::new(),
+            events: VecDeque::new(),
             last_tx_ms: t0,
+            baud_rate: ferrite_console_core::timing::CABLE_BAUD,
             hello: Hello {
                 protocol: 0,
                 max_payload: 0,
@@ -167,6 +176,7 @@ impl AsyncLink {
                 transport: link.transport,
                 session: link.session,
                 pending: link.pending,
+                events: link.events,
                 last_tx_ms: link.last_tx_ms,
                 hello: link.hello,
             }));
@@ -185,7 +195,21 @@ impl AsyncLink {
     }
 
     pub async fn disconnect(mut self) {
+        if self.transport.kind() == TransportKind::Cable && self.baud_rate != ferrite_console_core::timing::CABLE_BAUD {
+            let _ = self
+                .request(
+                    msg::BAUD,
+                    &ferrite_console_core::answers::baud_payload(ferrite_console_core::timing::CABLE_BAUD),
+                )
+                .await;
+            let _ = self.transport.set_baud(ferrite_console_core::timing::CABLE_BAUD).await;
+        }
         self.transport.close().await;
+    }
+
+    /// Take ownership of the underlying raw transport (e.g., after `REBOOT` into stock bootloader).
+    pub fn into_transport(self) -> Box<dyn AsyncTransport> {
+        self.transport
     }
 
     fn timeout_ms(&self) -> u32 {
@@ -284,7 +308,9 @@ impl AsyncLink {
                         if ans.answers(ty, seq) {
                             return Ok(ans);
                         }
-                        if !ans.event {
+                        if ans.event {
+                            self.events.push_back(ans);
+                        } else {
                             self.pending.push_back(ans);
                         }
                     }
@@ -633,13 +659,16 @@ impl AsyncLink {
         Ok(PresetWriteOutcome { backup, readback, ops_written, verified })
     }
 
-    /// Read the radio-wide settings record (and best-effort radio extras).
+    /// Read the radio-wide settings record (plus `RADIO` extras and `ACARS_OWN` airband frequencies).
     pub async fn read_settings(&mut self) -> Result<(Vec<u8>, Extras), LinkError> {
         let rec = self.read_record(what::SETTINGS, 0).await?;
-        let extras = match self.read_record(what::RADIO, 0).await {
+        let mut extras = match self.read_record(what::RADIO, 0).await {
             Ok(radio_rec) => settings::extras_from_radio(&radio_rec),
             Err(_) => Extras::new(),
         };
+        if let Ok(acars_rec) = self.read_record(what::ACARS_OWN, 0).await {
+            extras.extend(ferrite_console_core::acars_own::extras_from_record(&acars_rec));
+        }
         Ok((rec, extras))
     }
 

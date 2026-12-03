@@ -28,6 +28,7 @@ const COMMON_TONES: [&str; 15] = [
 #[derive(Default)]
 pub struct ChannelUiActions {
     pub dirty: bool,
+    pub open_library: bool,
     pub open_chirp_import: bool,
     pub export_chirp: bool,
     pub open_move_modal: bool,
@@ -134,6 +135,14 @@ impl ChannelsUiState {
                     }
                     Err(e) => actions.error = Some(e),
                 }
+            }
+
+            if ui
+                .button("📚 Add from Library…")
+                .on_hover_text("Add FRS/GMRS/MURS/Marine/NOAA/PMR446 sets, Nearby Airports/Repeaters, or Crossband pairs")
+                .clicked()
+            {
+                actions.open_library = true;
             }
 
             if ui

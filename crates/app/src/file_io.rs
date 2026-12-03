@@ -1,16 +1,36 @@
-//! Cross-platform async file picker and save dialogs via `rfd` (native xdg-portal/macOS/Windows + browser WASM).
+//! Cross-platform async file picker and save dialogs via `rfd` (native Windows/Linux/macOS + browser WASM).
 
 use std::sync::mpsc;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BinaryPickKind {
+    FirmwareFfwOrBtf,
+    ReaderBtf,
+    StockBtf,
+    StockSsbBtf,
+    WholeChipBackupBin,
+    SstvPicture,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextPickKind {
+    ContactsCsv,
+    WaypointsCsv,
+    SatelliteCatalogJson,
+    LibrarySitesFile,
+}
 
 pub enum FileDialogResult {
     ChirpOpened { file_name: String, text: String },
     CodeplugOpened { file_name: String, bytes: Vec<u8>, for_diff: bool },
     ZonePackOpened { file_name: String, text: String },
+    BinaryOpened { kind: BinaryPickKind, file_name: String, bytes: Vec<u8> },
+    TextOpened { kind: TextPickKind, file_name: String, text: String },
     Saved { message: String },
+    SavedBackupGate { file_name: String },
     Error(String),
 }
 
-/// Open a `.csv` file asynchronously (works natively via `rfd` and in Chrome/Edge WASM).
 pub fn pick_chirp_csv(tx: mpsc::Sender<FileDialogResult>, ctx: egui::Context) {
     let fut = async move {
         let file = rfd::AsyncFileDialog::new()
@@ -35,7 +55,6 @@ pub fn pick_chirp_csv(tx: mpsc::Sender<FileDialogResult>, ctx: egui::Context) {
     spawn_dialog(fut);
 }
 
-/// Open a `.ferrite` zip archive (or single-part JSON backup) either to load directly or to diff/merge.
 pub fn pick_codeplug_file(for_diff: bool, tx: mpsc::Sender<FileDialogResult>, ctx: egui::Context) {
     let title = if for_diff {
         "Open Incoming .ferrite Codeplug to Compare"
@@ -58,7 +77,6 @@ pub fn pick_codeplug_file(for_diff: bool, tx: mpsc::Sender<FileDialogResult>, ct
     spawn_dialog(fut);
 }
 
-/// Open a `.json` modular Zone Pack file.
 pub fn pick_zone_pack(tx: mpsc::Sender<FileDialogResult>, ctx: egui::Context) {
     let fut = async move {
         let file = rfd::AsyncFileDialog::new()
@@ -83,7 +101,69 @@ pub fn pick_zone_pack(tx: mpsc::Sender<FileDialogResult>, ctx: egui::Context) {
     spawn_dialog(fut);
 }
 
-/// Save text content (e.g., CHIRP CSV or Zone Pack JSON) via native Save As dialog or browser download.
+pub fn pick_binary_file(
+    kind: BinaryPickKind,
+    title: &'static str,
+    filter_name: &'static str,
+    exts: &'static [&'static str],
+    tx: mpsc::Sender<FileDialogResult>,
+    ctx: egui::Context,
+) {
+    let fut = async move {
+        let file = rfd::AsyncFileDialog::new()
+            .add_filter(filter_name, exts)
+            .set_title(title)
+            .pick_file()
+            .await;
+        if let Some(handle) = file {
+            let name = handle.file_name();
+            let bytes = handle.read().await;
+            let _ = tx.send(FileDialogResult::BinaryOpened {
+                kind,
+                file_name: name,
+                bytes,
+            });
+            ctx.request_repaint();
+        }
+    };
+    spawn_dialog(fut);
+}
+
+pub fn pick_text_file(
+    kind: TextPickKind,
+    title: &'static str,
+    filter_name: &'static str,
+    exts: &'static [&'static str],
+    tx: mpsc::Sender<FileDialogResult>,
+    ctx: egui::Context,
+) {
+    let fut = async move {
+        let file = rfd::AsyncFileDialog::new()
+            .add_filter(filter_name, exts)
+            .set_title(title)
+            .pick_file()
+            .await;
+        if let Some(handle) = file {
+            let name = handle.file_name();
+            let bytes = handle.read().await;
+            match String::from_utf8(bytes) {
+                Ok(text) => {
+                    let _ = tx.send(FileDialogResult::TextOpened {
+                        kind,
+                        file_name: name,
+                        text,
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(FileDialogResult::Error(format!("{name}: invalid UTF-8 ({e})")));
+                }
+            }
+            ctx.request_repaint();
+        }
+    };
+    spawn_dialog(fut);
+}
+
 pub fn save_text_file(
     suggested_name: String,
     filter_name: &'static str,
@@ -102,12 +182,40 @@ pub fn save_text_file(
     );
 }
 
-/// Save binary bytes (e.g., `.ferrite` zip archive) via native Save As dialog or browser download.
 pub fn save_bytes_file(
     suggested_name: String,
     filter_name: &'static str,
     ext: &'static str,
     bytes: Vec<u8>,
+    tx: mpsc::Sender<FileDialogResult>,
+    ctx: egui::Context,
+) {
+    save_bytes_file_inner(suggested_name, filter_name, ext, bytes, false, tx, ctx);
+}
+
+pub fn save_mandatory_backup_bin(
+    suggested_name: String,
+    bytes: Vec<u8>,
+    tx: mpsc::Sender<FileDialogResult>,
+    ctx: egui::Context,
+) {
+    save_bytes_file_inner(
+        suggested_name,
+        "RT-950 Pro Whole-Chip Backup",
+        "bin",
+        bytes,
+        true,
+        tx,
+        ctx,
+    );
+}
+
+fn save_bytes_file_inner(
+    suggested_name: String,
+    filter_name: &'static str,
+    ext: &'static str,
+    bytes: Vec<u8>,
+    is_backup_gate: bool,
     tx: mpsc::Sender<FileDialogResult>,
     ctx: egui::Context,
 ) {
@@ -122,9 +230,13 @@ pub fn save_bytes_file(
             let name = handle.file_name();
             match handle.write(&bytes).await {
                 Ok(()) => {
-                    let _ = tx.send(FileDialogResult::Saved {
-                        message: format!("Saved {name}"),
-                    });
+                    if is_backup_gate {
+                        let _ = tx.send(FileDialogResult::SavedBackupGate { file_name: name });
+                    } else {
+                        let _ = tx.send(FileDialogResult::Saved {
+                            message: format!("Saved {name}"),
+                        });
+                    }
                 }
                 Err(e) => {
                     let _ = tx.send(FileDialogResult::Error(format!("Save failed: {e}")));

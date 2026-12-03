@@ -1,15 +1,15 @@
-//! Upstream-compatible `.ferrite` v2 zip archive reader and writer.
-//!
-//! Uses `ferrite-console-core`'s own `plan::{backup, restore}`, `presets::{backup, restore}`,
-//! and `settings::{codeplug_part, restore}` so archives round-trip seamlessly with upstream
-//! Ferrite Console while preserving any additional parts (`aprs`, `contacts`, `quick`, `waypoints`, `dtmf`).
+//! Upstream-compatible `.ferrite` v2 zip archive reader and writer supporting all 8 standard parts:
+//! `channels`, `presets`, `settings`, `aprs`, `contacts`, `quick`, `waypoints`, and `dtmf`.
 
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Write};
 
+use ferrite_console_core::aprs_settings;
+use ferrite_console_core::lists::{DtmfMemory, QuickMessage, Waypoint, DTMF_COUNT};
 use ferrite_console_core::plan::{self, Set};
 use ferrite_console_core::presets::{self, PresetView};
 use ferrite_console_core::settings::{self, Extras};
+use serde::{Deserialize, Serialize};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
@@ -27,15 +27,81 @@ pub const PARTS: [&str; 8] = [
     "dtmf",
 ];
 
-/// In-memory representation of a `.ferrite` v2 codeplug archive.
+pub const CONTACTS_FORMAT: &str = "ferrite-console-contacts";
+pub const QUICK_FORMAT: &str = "ferrite-console-quick";
+pub const WAYPOINTS_FORMAT: &str = "ferrite-console-waypoints";
+pub const DTMF_FORMAT: &str = "ferrite-console-dtmf";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArchiveContact {
+    pub call: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct ContactsFile {
+    format: String,
+    version: u32,
+    saved: String,
+    radio: BTreeMap<String, String>,
+    contacts: Vec<ArchiveContact>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct QuickFile {
+    format: String,
+    version: u32,
+    saved: String,
+    radio: BTreeMap<String, String>,
+    messages: Vec<QuickMessage>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct WaypointJsonRow {
+    name: String,
+    lat: f64,
+    lon: f64,
+    source: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct WaypointsFile {
+    format: String,
+    version: u32,
+    saved: String,
+    radio: BTreeMap<String, String>,
+    waypoints: Vec<WaypointJsonRow>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct DtmfJsonRow {
+    number: u16,
+    symbols: String,
+    name: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct DtmfFile {
+    format: String,
+    version: u32,
+    saved: String,
+    radio: BTreeMap<String, String>,
+    memories: Vec<DtmfJsonRow>,
+}
+
+/// Complete in-memory representation of a `.ferrite` v2 codeplug archive.
 #[derive(Clone, Debug)]
 pub struct CodeplugArchive {
     pub manifest: Manifest,
     pub channels: Option<Set>,
     pub presets: Option<Vec<PresetView>>,
     pub settings: Option<(Vec<u8>, Extras)>,
-    /// Any other parts carried in the archive (`aprs`, `contacts`, `quick`, `waypoints`, `dtmf`),
-    /// stored as raw JSON text so round-trips never lose them.
+    pub aprs_settings: Option<(Vec<u8>, Extras)>,
+    pub contacts: Option<Vec<ArchiveContact>>,
+    pub quick: Option<Vec<QuickMessage>>,
+    pub waypoints: Option<Vec<Waypoint>>,
+    pub dtmf: Option<Vec<DtmfMemory>>,
+    /// Any future or custom extra parts preserved verbatim.
     pub extra_parts: BTreeMap<String, String>,
 }
 
@@ -71,6 +137,11 @@ impl CodeplugArchive {
             channels,
             presets,
             settings,
+            aprs_settings: None,
+            contacts: None,
+            quick: None,
+            waypoints: None,
+            dtmf: None,
             extra_parts: BTreeMap::new(),
         }
     }
@@ -108,11 +179,85 @@ pub fn write_ferrite_zip(archive: &CodeplugArchive) -> Result<Vec<u8>, CodeplugE
         part_files.insert("presets".into(), json);
     }
     if let Some((rec, ex)) = &archive.settings {
-        let json = settings::codeplug_part(rec, ex, saved, radio_map);
+        let json = settings::codeplug_part(rec, ex, saved, radio_map.clone());
         part_files.insert("settings".into(), json);
     }
+    if let Some((aprs_rec, aprs_ex)) = &archive.aprs_settings {
+        let srec = archive
+            .settings
+            .as_ref()
+            .map(|(r, _)| r.as_slice())
+            .unwrap_or(&[]);
+        let json = aprs_settings::backup(srec, aprs_rec, aprs_ex, saved, radio_map.clone());
+        part_files.insert("aprs".into(), json);
+    }
+    if let Some(contacts) = &archive.contacts {
+        let f = ContactsFile {
+            format: CONTACTS_FORMAT.into(),
+            version: 1,
+            saved: saved.clone(),
+            radio: radio_map.clone(),
+            contacts: contacts.clone(),
+        };
+        let json = serde_json::to_string_pretty(&f)
+            .map_err(|e| CodeplugError::SerializePart { part: "contacts", detail: e.to_string() })?;
+        part_files.insert("contacts".into(), json);
+    }
+    if let Some(quick) = &archive.quick {
+        let f = QuickFile {
+            format: QUICK_FORMAT.into(),
+            version: 1,
+            saved: saved.clone(),
+            radio: radio_map.clone(),
+            messages: quick.clone(),
+        };
+        let json = serde_json::to_string_pretty(&f)
+            .map_err(|e| CodeplugError::SerializePart { part: "quick", detail: e.to_string() })?;
+        part_files.insert("quick".into(), json);
+    }
+    if let Some(waypoints) = &archive.waypoints {
+        let f = WaypointsFile {
+            format: WAYPOINTS_FORMAT.into(),
+            version: 1,
+            saved: saved.clone(),
+            radio: radio_map.clone(),
+            waypoints: waypoints
+                .iter()
+                .map(|w| WaypointJsonRow {
+                    name: w.name.clone(),
+                    lat: w.lat as f64 / 1e7,
+                    lon: w.lon as f64 / 1e7,
+                    source: w.source.clone(),
+                })
+                .collect(),
+        };
+        let json = serde_json::to_string_pretty(&f)
+            .map_err(|e| CodeplugError::SerializePart { part: "waypoints", detail: e.to_string() })?;
+        part_files.insert("waypoints".into(), json);
+    }
+    if let Some(dtmf) = &archive.dtmf {
+        let memories: Vec<DtmfJsonRow> = dtmf
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| !m.symbols.is_empty() || !m.name.is_empty())
+            .map(|(i, m)| DtmfJsonRow {
+                number: (i + 1) as u16,
+                symbols: m.symbols.clone(),
+                name: m.name.clone(),
+            })
+            .collect();
+        let f = DtmfFile {
+            format: DTMF_FORMAT.into(),
+            version: 1,
+            saved: saved.clone(),
+            radio: radio_map,
+            memories,
+        };
+        let json = serde_json::to_string_pretty(&f)
+            .map_err(|e| CodeplugError::SerializePart { part: "dtmf", detail: e.to_string() })?;
+        part_files.insert("dtmf".into(), json);
+    }
 
-    // Build ordered parts list following upstream PARTS order, then any unknown extra parts.
     let mut ordered_parts: Vec<String> = PARTS
         .iter()
         .filter(|&&p| part_files.contains_key(p))
@@ -170,6 +315,60 @@ pub fn read_codeplug_bytes(bytes: &[u8]) -> Result<CodeplugArchive, CodeplugErro
     read_single_part_json(text)
 }
 
+fn parse_contacts_json(text: &str) -> Result<(Vec<ArchiveContact>, String), String> {
+    let f: ContactsFile = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    if f.format != CONTACTS_FORMAT || f.version != 1 {
+        return Err(format!("not a contacts v1 file ({})", f.format));
+    }
+    Ok((f.contacts, f.saved))
+}
+
+fn parse_quick_json(text: &str) -> Result<(Vec<QuickMessage>, String), String> {
+    let f: QuickFile = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    if f.format != QUICK_FORMAT || f.version != 1 {
+        return Err(format!("not a quick messages v1 file ({})", f.format));
+    }
+    Ok((f.messages, f.saved))
+}
+
+fn parse_waypoints_json(text: &str) -> Result<(Vec<Waypoint>, String), String> {
+    let f: WaypointsFile = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    if f.format != WAYPOINTS_FORMAT || f.version != 1 {
+        return Err(format!("not a waypoints v1 file ({})", f.format));
+    }
+    let list = f
+        .waypoints
+        .into_iter()
+        .map(|w| Waypoint {
+            name: w.name,
+            lat: (w.lat * 1e7).round() as i32,
+            lon: (w.lon * 1e7).round() as i32,
+            source: w.source,
+        })
+        .collect();
+    Ok((list, f.saved))
+}
+
+fn parse_dtmf_json(text: &str) -> Result<(Vec<DtmfMemory>, String), String> {
+    let f: DtmfFile = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    if f.format != DTMF_FORMAT || f.version != 1 {
+        return Err(format!("not a DTMF v1 file ({})", f.format));
+    }
+    let mut out = vec![
+        DtmfMemory {
+            symbols: String::new(),
+            name: String::new()
+        };
+        DTMF_COUNT as usize
+    ];
+    for m in f.memories {
+        if m.number >= 1 && m.number <= DTMF_COUNT {
+            out[(m.number - 1) as usize] = DtmfMemory { symbols: m.symbols, name: m.name };
+        }
+    }
+    Ok((out, f.saved))
+}
+
 /// Read a `.ferrite` v1/v2 zip archive.
 pub fn read_ferrite_zip(bytes: &[u8]) -> Result<CodeplugArchive, CodeplugError> {
     let mut zip = ZipArchive::new(Cursor::new(bytes))
@@ -195,6 +394,11 @@ pub fn read_ferrite_zip(bytes: &[u8]) -> Result<CodeplugArchive, CodeplugError> 
     let mut channels = None;
     let mut presets_list = None;
     let mut settings_data = None;
+    let mut aprs_data = None;
+    let mut contacts_list = None;
+    let mut quick_list = None;
+    let mut waypoints_list = None;
+    let mut dtmf_list = None;
     let mut extra_parts = BTreeMap::new();
 
     for part in &manifest.parts {
@@ -216,6 +420,41 @@ pub fn read_ferrite_zip(bytes: &[u8]) -> Result<CodeplugArchive, CodeplugError> 
                     .map_err(|e| CodeplugError::InvalidPart { part: "settings", detail: e })?;
                 settings_data = Some((rec, bk.extras));
             }
+            "aprs" => {
+                if let Ok((rec, bk)) = aprs_settings::restore(&text) {
+                    aprs_data = Some((rec, bk.extras));
+                } else {
+                    extra_parts.insert(part.clone(), text);
+                }
+            }
+            "contacts" => {
+                if let Ok((c, _)) = parse_contacts_json(&text) {
+                    contacts_list = Some(c);
+                } else {
+                    extra_parts.insert(part.clone(), text);
+                }
+            }
+            "quick" => {
+                if let Ok((q, _)) = parse_quick_json(&text) {
+                    quick_list = Some(q);
+                } else {
+                    extra_parts.insert(part.clone(), text);
+                }
+            }
+            "waypoints" => {
+                if let Ok((w, _)) = parse_waypoints_json(&text) {
+                    waypoints_list = Some(w);
+                } else {
+                    extra_parts.insert(part.clone(), text);
+                }
+            }
+            "dtmf" => {
+                if let Ok((d, _)) = parse_dtmf_json(&text) {
+                    dtmf_list = Some(d);
+                } else {
+                    extra_parts.insert(part.clone(), text);
+                }
+            }
             _ => {
                 extra_parts.insert(part.clone(), text);
             }
@@ -227,6 +466,11 @@ pub fn read_ferrite_zip(bytes: &[u8]) -> Result<CodeplugArchive, CodeplugError> 
         channels,
         presets: presets_list,
         settings: settings_data,
+        aprs_settings: aprs_data,
+        contacts: contacts_list,
+        quick: quick_list,
+        waypoints: waypoints_list,
+        dtmf: dtmf_list,
         extra_parts,
     })
 }
@@ -270,6 +514,31 @@ fn read_single_part_json(text: &str) -> Result<CodeplugArchive, CodeplugError> {
             bk.saved,
         ));
     }
+    if let Ok((rec, bk)) = aprs_settings::restore(text) {
+        let mut a = CodeplugArchive::from_editor(None, None, None, RadioMeta::default(), bk.saved);
+        a.aprs_settings = Some((rec, bk.extras));
+        return Ok(a);
+    }
+    if let Ok((contacts, saved)) = parse_contacts_json(text) {
+        let mut a = CodeplugArchive::from_editor(None, None, None, RadioMeta::default(), saved);
+        a.contacts = Some(contacts);
+        return Ok(a);
+    }
+    if let Ok((quick, saved)) = parse_quick_json(text) {
+        let mut a = CodeplugArchive::from_editor(None, None, None, RadioMeta::default(), saved);
+        a.quick = Some(quick);
+        return Ok(a);
+    }
+    if let Ok((waypoints, saved)) = parse_waypoints_json(text) {
+        let mut a = CodeplugArchive::from_editor(None, None, None, RadioMeta::default(), saved);
+        a.waypoints = Some(waypoints);
+        return Ok(a);
+    }
+    if let Ok((dtmf, saved)) = parse_dtmf_json(text) {
+        let mut a = CodeplugArchive::from_editor(None, None, None, RadioMeta::default(), saved);
+        a.dtmf = Some(dtmf);
+        return Ok(a);
+    }
     Err(CodeplugError::InvalidArchive(
         "unrecognized JSON file (expected a .ferrite archive or Ferrite backup JSON)".into(),
     ))
@@ -282,12 +551,12 @@ mod tests {
     use ferrite_console_core::presets::PresetView;
 
     #[test]
-    fn ferrite_v2_zip_roundtrip_preserves_all_parts() {
+    fn ferrite_v2_zip_roundtrip_preserves_all_eight_parts() {
         let set = demo_set();
         let presets = vec![PresetView::new(1, "2M BAND")];
         let mut archive = CodeplugArchive::from_editor(
             Some(set.clone()),
-            Some(presets.clone()),
+            Some(presets),
             None,
             RadioMeta {
                 callsign: Some("W1AW".into()),
@@ -296,9 +565,16 @@ mod tests {
             },
             "2026-12-02T15:00:00Z".into(),
         );
-        archive
-            .extra_parts
-            .insert("contacts".into(), r#"{"format":"ferrite-console-contacts","version":1}"#.into());
+        archive.contacts = Some(vec![ArchiveContact {
+            call: "VA7ABC-7".into(),
+            name: "Alice".into(),
+        }]);
+        archive.waypoints = Some(vec![Waypoint {
+            name: "SUMMIT".into(),
+            lat: 492_500_000,
+            lon: -1_231_000_000,
+            source: "marked".into(),
+        }]);
 
         let bytes = write_ferrite_zip(&archive).expect("write zip");
         assert!(is_zip(&bytes));
@@ -309,6 +585,7 @@ mod tests {
         assert_eq!(loaded.manifest.radio.callsign.as_deref(), Some("W1AW"));
         assert_eq!(loaded.channels.as_ref().map(|s| s.channels.len()), Some(set.channels.len()));
         assert_eq!(loaded.presets.as_ref().map(|p| p.len()), Some(1));
-        assert!(loaded.extra_parts.contains_key("contacts"));
+        assert_eq!(loaded.contacts.as_ref().map(|c| c.len()), Some(1));
+        assert_eq!(loaded.waypoints.as_ref().map(|w| w[0].lat), Some(492_500_000));
     }
 }

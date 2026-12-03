@@ -1,0 +1,31 @@
+[package]
+name = "rustplug-fw-studio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Pure-Rust RT-950 Pro firmware packager (.btf/.ffw/SPI parts/SSB), ARM Cortex-M4F build runner, media codecs, and pixel-exact hardware simulator"
+
+[lib]
+name = "rustplug_fw_studio"
+path = "src/lib.rs"
+
+[[bin]]
+name = "rustplug-fw"
+path = "src/bin/rustplug_fw.rs"
+
+[dependencies]
+ferrite-console-core.workspace = true
+ferrite-core.workspace = true
+ferrite-app = { workspace = true, features = ["vt100", "line-cmds"] }
+ferrite-ui = { workspace = true, features = ["std"] }
+ferrite-store = { workspace = true, features = ["std"] }
+minisign-verify.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+png = "0.18"
+flate2 = "1"
+
+[features]
+bench = []

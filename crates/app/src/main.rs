@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod audio_out;
 mod editor;
 mod file_io;
 mod theme;
@@ -13,9 +14,9 @@ use app::RustPlugApp;
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1380.0, 880.0])
-            .with_min_inner_size([920.0, 600.0])
-            .with_title("RustPlug — Codeplug Studio"),
+            .with_inner_size([1440.0, 900.0])
+            .with_min_inner_size([960.0, 620.0])
+            .with_title("RustPlug — RT-950 Pro Console & Firmware Studio"),
         ..Default::default()
     };
     eframe::run_native(
