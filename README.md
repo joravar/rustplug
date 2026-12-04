@@ -58,7 +58,7 @@ separate firmware download is needed.
 
 ```bash
 # Linux tar.gz and web zip (WSL); builds the firmware from a clean upstream/ferrite checkout into target/release-fw
-tools/release.sh 0.9.10
+tools/release.sh 0.9.11 0.9.10   # RustPlug version, then the Ferrite release built in
 
 # Windows portable .exe (GNU toolchain), embedding the same firmware
 set RUSTPLUG_FIRMWARE_DIR=<repo>\target\release-fw

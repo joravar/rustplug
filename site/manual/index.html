@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>RustPlug manual · 0.9.10</title>
+<title>RustPlug manual · 0.9.11</title>
 <meta name="description" content="How to use RustPlug with the Radtel RT-950 Pro and Ferrite firmware: connecting, channels, Live View, settings, APRS, satellites, firmware, the simulator and bridges.">
 <link rel="stylesheet" href="../style.css">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%230b5bd3'/%3E%3Cpath d='M7 9h2v6H7zm4-3h2v12h-2zm4 3h2v6h-2z' fill='white'/%3E%3C/svg%3E">
@@ -58,7 +58,7 @@
 <main class="article" id="main">
 <header>
   <h1>RustPlug manual</h1>
-  <p>For RustPlug 0.9.10 with Ferrite 0.9.10 on the Radtel RT-950 Pro.</p>
+  <p>For RustPlug 0.9.11 with Ferrite 0.9.10 on the Radtel RT-950 Pro.</p>
   <p>Each section starts with <b>why</b> you would use it, then the steps. Names in <span class="ui">boxes</span> are buttons and labels in the app; <kbd>keys</kbd> are keys on your computer's keyboard.</p>
   <ol class="chapter-list">
     <li><a href="#getting-started">Getting started</a></li>
@@ -88,8 +88,8 @@
   <p class="why"><b>Why</b> RustPlug needs no installer. Pick the build for your computer, or use it in the browser.</p>
   <table>
     <tr><th>Computer</th><th>What to do</th></tr>
-    <tr><td>Windows 10 or 11 (64-bit)</td><td>Download <code>RustPlug-0.9.10-windows-x64-portable.exe</code> and run it. If SmartScreen warns about an unknown publisher, choose <span class="ui">More info</span> → <span class="ui">Run anyway</span>.</td></tr>
-    <tr><td>Linux (x86_64)</td><td>Download <code>RustPlug-0.9.10-linux-x86_64.tar.gz</code>, unpack it and run <code>./rustplug</code>. For the USB cable your user must be able to open serial ports (on most systems, join the <code>dialout</code> group).</td></tr>
+    <tr><td>Windows 10 or 11 (64-bit)</td><td>Download <code>RustPlug-0.9.11-windows-x64-portable.exe</code> and run it. If SmartScreen warns about an unknown publisher, choose <span class="ui">More info</span> → <span class="ui">Run anyway</span>.</td></tr>
+    <tr><td>Linux (x86_64)</td><td>Download <code>RustPlug-0.9.11-linux-x86_64.tar.gz</code>, unpack it and run <code>./rustplug</code>. For the USB cable your user must be able to open serial ports (on most systems, join the <code>dialout</code> group).</td></tr>
     <tr><td>Any desktop with Chrome or Edge</td><td>Open the <a href="../app/">browser version</a>. Chrome and Edge support the USB cable (Web Serial) and Bluetooth (Web Bluetooth); other browsers can use the Demo radio and Simulator only.</td></tr>
   </table>
   <p>All three builds have Ferrite 0.9.10 built in, so you can install or update the firmware with no other download.</p>
@@ -485,7 +485,7 @@
     <tr><td>Flash stops with a battery warning</td><td>Charge the radio, or put it on the charger and tick <span class="ui">Go on with the battery under 50%</span>.</td></tr>
     <tr><td>"This radio has no clock to set" or "no SSTV pictures"</td><td>The Demo radio doesn't have every feature of a real one. Nothing is wrong; use the Simulator or a radio for those pages.</td></tr>
   </table>
-  <h4>Known issues in 0.9.10</h4>
+  <h4>Known issues in 0.9.11</h4>
   <ul>
     <li>No macOS build yet.</li>
     <li>The built-in firmware is unsigned (built from source by RustPlug, not signed by Ferrite).</li>
