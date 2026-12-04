@@ -190,6 +190,27 @@ impl FirmwareUiState {
         }
     }
 
+    /// "Use built-in Ferrite": the update file that comes with this RustPlug (a release build), loaded as a picked
+    /// one. It is RustPlug's own build of Ferrite's source, so unsigned: taken as a local build is.
+    fn bundled_ferrite_button(&mut self, ui: &mut egui::Ui, p: Palette, actions: &mut FirmwareUiActions) {
+        let Some(b) = crate::bundled::FERRITE else { return };
+        if ui
+            .add(theme::primary_button(format!("Use built-in {}", crate::bundled::label()), p))
+            .on_hover_text(format!(
+                "{} comes with this RustPlug ({} KB): no download needed. It is built from Ferrite's source, not signed by FerriteFW.",
+                b.name,
+                b.bytes.len() / 1024
+            ))
+            .clicked()
+        {
+            self.dev_unsigned = true;
+            match self.load_ffw_or_btf(b.name.into(), b.bytes.to_vec()) {
+                Ok(m) => actions.notice = Some(m),
+                Err(e) => actions.error = Some(e),
+            }
+        }
+    }
+
     pub fn load_ssb_stock_btf(&mut self, file_name: String, bytes: Vec<u8>) -> Result<String, String> {
         let patch = install::ssb_extract(&bytes, true)
             .or_else(|| install::ssb_extract(&bytes, false))
@@ -406,6 +427,7 @@ impl FirmwareUiState {
                 ui.add_space(10.0);
 
                 ui.horizontal_wrapped(|ui| {
+                    self.bundled_ferrite_button(ui, p, actions);
                     if ui.button("📂 Choose .ffw or .btf…").clicked() {
                         actions.pick_ffw = true;
                     }
@@ -534,6 +556,15 @@ impl FirmwareUiState {
                 // Step 1: Reader BTF + Dump
                 ui.strong("Step 1 — Read-Only Whole-Chip Backup");
                 ui.horizontal_wrapped(|ui| {
+                    if let Some(b) = crate::bundled::READER {
+                        if ui
+                            .add(theme::primary_button(format!("Use built-in reader ({})", crate::bundled::label()), p))
+                            .on_hover_text("The read-only backup reader that comes with this RustPlug: no download needed")
+                            .clicked()
+                        {
+                            self.load_reader_btf(b.name.into(), b.bytes.to_vec());
+                        }
+                    }
                     if ui.button("📂 Choose ferrite-reader.btf…").clicked() {
                         actions.pick_reader_btf = true;
                     }
@@ -615,6 +646,7 @@ impl FirmwareUiState {
                 // Step 3: Flash Ferrite .ffw
                 ui.strong("Step 3 — Install Ferrite (.ffw)");
                 ui.horizontal_wrapped(|ui| {
+                    self.bundled_ferrite_button(ui, p, actions);
                     if ui.button("📂 Choose .ffw…").clicked() {
                         actions.pick_ffw = true;
                     }
@@ -669,6 +701,22 @@ impl FirmwareUiState {
                 );
                 ui.add_space(10.0);
 
+                if let Some(b) = crate::bundled::RESTORER {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new("Ferrite not running on the radio? Flash the restorer with the bootloader first:")
+                                .color(p.sub),
+                        );
+                        if ui
+                            .button(format!("💾 Save built-in {}…", b.name))
+                            .on_hover_text("The Back-to-Stock restorer image that comes with this RustPlug")
+                            .clicked()
+                        {
+                            actions.save_bytes = Some((b.name.into(), "Ferrite restorer image", "btf", b.bytes.to_vec()));
+                        }
+                    });
+                    ui.add_space(6.0);
+                }
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("📂 1. Choose Saved Whole-Chip Backup (.bin)…").clicked() {
                         actions.pick_backup_bin = true;

@@ -48,6 +48,22 @@ run-windows.cmd --build
 cargo run -p rustplug-fw-studio --bin rustplug-fw -- help
 ```
 
+## Release
+
+Releases ship the app per platform with Ferrite's firmware built in (as Ferrite Console does): the update file, the
+First-Time Install reader and the Back-to-Stock restorer. Firmware Studio's **Use built-in** buttons load them, so no
+separate firmware download is needed.
+
+```bash
+# Linux tar.gz and web zip (WSL); builds the firmware from a clean upstream/ferrite checkout into target/release-fw
+tools/release.sh 0.9.10
+
+# Windows portable .exe (GNU toolchain), embedding the same firmware
+set RUSTPLUG_FIRMWARE_DIR=<repo>\target\release-fw
+set RUSTPLUG_FIRMWARE_VERSION=0.9.10
+cargo build --offline --release -p rustplug --target x86_64-pc-windows-gnu --features native-ble,bundled-firmware
+```
+
 ## Licence & Attribution
 
 Licensed under **PolyForm Noncommercial 1.0.0** ([LICENSE.md](LICENSE.md)).

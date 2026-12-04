@@ -2,6 +2,7 @@
 
 mod app;
 mod audio_out;
+mod bundled;
 mod editor;
 mod file_io;
 mod gpx;
