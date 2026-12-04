@@ -11,7 +11,7 @@ use rustplug_codeplug::{
     pack_from_json, pack_to_json, read_codeplug_bytes, write_ferrite_zip, ArchiveContact,
     CodeplugArchive, RadioMeta, ZonePack,
 };
-use rustplug_link_io::{AsyncLink, ContactEntry};
+use rustplug_link_io::{AsyncLink, ContactEntry, TransportKind};
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-ble"))]
 use rustplug_link_io::BleDeviceInfo;
 #[cfg(not(target_arch = "wasm32"))]
@@ -20,6 +20,7 @@ use rustplug_lint::{lint_all, LintIssue, Region, Severity};
 
 use crate::editor::{EditorState, PersistedDraft, ZoneFilter};
 use crate::file_io::{self, BinaryPickKind, FileDialogResult, TextPickKind};
+use crate::history::History;
 use crate::theme::{self, Palette, ThemeMode};
 use crate::ui::activity::ActivityUiState;
 use crate::ui::aprs::AprsUiState;
@@ -42,6 +43,7 @@ use crate::worker::{ConnectedInfo, RadioWorker, WorkerCmd, WorkerEvent};
 
 const DRAFT_STORAGE_KEY: &str = "rustplug.draft.v1";
 const PACKS_STORAGE_KEY: &str = "rustplug.zone_packs.v1";
+const HISTORY_STORAGE_KEY: &str = "rustplug.station_history.v1";
 const THEME_STORAGE_KEY: &str = "rustplug.theme.v1";
 
 /// Top-level sidebar sections covering 100% of Ferrite Console + Firmware Studio + Simulator.
@@ -159,6 +161,7 @@ impl RustPlugApp {
         let mut theme_mode = ThemeMode::Dark;
         let mut editor = EditorState::default();
         let mut codeplug_ui = CodeplugUiState::default();
+        let mut aprs_ui = AprsUiState::default();
         let mut notice_line = None;
 
         if let Some(storage) = cc.storage {
@@ -181,6 +184,12 @@ impl RustPlugApp {
             if let Some(raw_packs) = storage.get_string(PACKS_STORAGE_KEY) {
                 if let Ok(packs) = serde_json::from_str::<Vec<ZonePack>>(&raw_packs) {
                     codeplug_ui.packs = packs;
+                }
+            }
+            if let Some(raw) = storage.get_string(HISTORY_STORAGE_KEY) {
+                if let Ok(mut h) = serde_json::from_str::<History>(&raw) {
+                    h.prune(rustplug_link_io::time::unix_ms());
+                    aprs_ui.history = h;
                 }
             }
         }
@@ -225,7 +234,7 @@ impl RustPlugApp {
             live_ui: LiveUiState::default(),
             settings_ui: SettingsUiState::default(),
             dtmf_ui: DtmfUiState::default(),
-            aprs_ui: AprsUiState::default(),
+            aprs_ui,
             decoders_ui: DecodersUiState::default(),
             satellites_ui: SatellitesUiState::default(),
             sstv_ui: SstvUiState::default(),
@@ -405,7 +414,7 @@ impl RustPlugApp {
                         self.aprs_ui.set_aprs_settings(ap);
                     }
                     if let Some(hd) = snap.aprs_heard {
-                        self.aprs_ui.heard = hd;
+                        self.aprs_ui.set_heard(hd);
                     }
                     if let Some(ms) = snap.aprs_msgs {
                         self.aprs_ui.msgs = ms;
@@ -533,9 +542,12 @@ impl RustPlugApp {
                         self.notice_line = Some("Wrote POCSAG pager capcode names.".into());
                     }
                 }
+                WorkerEvent::RadioPlace(place) => {
+                    self.aprs_ui.me = place;
+                }
                 WorkerEvent::AprsLoaded { heard, msgs, contacts, aprs_settings } => {
                     self.busy = None;
-                    self.aprs_ui.heard = heard;
+                    self.aprs_ui.set_heard(heard);
                     self.aprs_ui.msgs = msgs;
                     if let Some(ct) = contacts {
                         self.aprs_ui.set_contacts(ct);
@@ -1164,6 +1176,14 @@ impl RustPlugApp {
                             ))
                             .color(p.sub),
                         );
+                        // TX-52 (Ferrite 0.9.10): the radio's own PTT is off while Console is on the cable.
+                        if info.kind == TransportKind::Cable && cable_blocks_ptt(&info.firmware) {
+                            ui.label(RichText::new("⚠ PTT off while on cable").color(p.amber)).on_hover_text(
+                                "Ferrite 0.9.10 and later turn the radio's PTT off while it is connected over the \
+                                 cable. It works again about 10 s after you disconnect. Bluetooth doesn't block \
+                                 PTT, and RustPlug's own remote PTT still works.",
+                            );
+                        }
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2150,6 +2170,13 @@ impl eframe::App for RustPlugApp {
         if let Ok(packs_json) = serde_json::to_string(&self.codeplug_ui.packs) {
             storage.set_string(PACKS_STORAGE_KEY, packs_json);
         }
+        if self.aprs_ui.history.dirty {
+            self.aprs_ui.history.prune(rustplug_link_io::time::unix_ms());
+            if let Ok(json) = serde_json::to_string(&self.aprs_ui.history) {
+                storage.set_string(HISTORY_STORAGE_KEY, json);
+                self.aprs_ui.history.dirty = false;
+            }
+        }
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -2359,8 +2386,18 @@ impl eframe::App for RustPlugApp {
                     file_io::pick_text_file(
                         TextPickKind::WaypointsCsv,
                         "Import Waypoints CSV",
-                        "CSV (.csv)",
-                        &["csv"],
+                        "Waypoints (.csv, .gpx)",
+                        &["csv", "gpx"],
+                        self.file_tx.clone(),
+                        ctx.clone(),
+                    );
+                }
+                if let Some(gpx) = act.export_waypoints_gpx {
+                    file_io::save_text_file(
+                        "rt950pro-waypoints.gpx".into(),
+                        "GPX 1.1",
+                        "gpx",
+                        gpx,
                         self.file_tx.clone(),
                         ctx.clone(),
                     );
@@ -2578,6 +2615,7 @@ impl eframe::App for RustPlugApp {
                         port_name,
                         ffw_bytes,
                         dev_unsigned,
+                        battery_go_on: self.firmware_ui.battery_go_on,
                     });
                 }
                 if act.run_migration {
@@ -2603,6 +2641,7 @@ impl eframe::App for RustPlugApp {
                         backup_name,
                         confirmed_uid,
                         stock_btf,
+                        battery_go_on: self.firmware_ui.battery_go_on,
                     });
                 }
                 #[cfg(not(target_arch = "wasm32"))]
@@ -2723,5 +2762,37 @@ impl eframe::App for RustPlugApp {
 
         self.render_modals(ctx, p);
         self.render_welcome_modal(ctx, p);
+    }
+}
+
+/// TX-52: Ferrite 0.9.10 and later turn the radio's PTT off while Console is on the cable. `firmware` is the HELLO
+/// version ("0.9.10", "v0.9.10-dev+abc", ...); an unparsable version is treated as new (warn rather than not).
+fn cable_blocks_ptt(firmware: &str) -> bool {
+    let core = firmware.trim().trim_start_matches(['v', 'V']);
+    let nums: Vec<u32> = core
+        .split(|c: char| !c.is_ascii_digit())
+        .take_while(|s| !s.is_empty())
+        .take(3)
+        .filter_map(|s| s.parse().ok())
+        .collect();
+    match nums.as_slice() {
+        [a, b, c] => (*a, *b, *c) >= (0, 9, 10),
+        [a, b] => (*a, *b) >= (0, 10),
+        _ => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cable_blocks_ptt;
+
+    #[test]
+    fn cable_ptt_notice_from_0_9_10() {
+        assert!(!cable_blocks_ptt("0.9.9"));
+        assert!(cable_blocks_ptt("0.9.10"));
+        assert!(cable_blocks_ptt("v0.9.10-dev+abc"));
+        assert!(cable_blocks_ptt("1.0.0"));
+        assert!(!cable_blocks_ptt("0.8.5"));
+        assert!(cable_blocks_ptt("unknown"));
     }
 }

@@ -136,6 +136,8 @@ pub enum WorkerCmd {
         port_name: Option<String>,
         ffw_bytes: Vec<u8>,
         dev_unsigned: bool,
+        /// The owner said to go on with the battery under 50% (decision 477).
+        battery_go_on: bool,
     },
     RunLayoutMigration,
     #[cfg(not(target_arch = "wasm32"))]
@@ -149,6 +151,7 @@ pub enum WorkerCmd {
         backup_name: String,
         confirmed_uid: Option<String>,
         stock_btf: Vec<u8>,
+        battery_go_on: bool,
     },
     WriteSsbLive(Vec<u8>),
     #[cfg(not(target_arch = "wasm32"))]
@@ -236,6 +239,8 @@ pub enum WorkerEvent {
         contacts: Option<Vec<ContactEntry>>,
         aprs_settings: Option<(Vec<u8>, Extras)>,
     },
+    /// LINK-66: the radio's own place (GPS fix or fixed position) for APRS distances; `(lat, lon, from_gps)`.
+    RadioPlace(Option<(f64, f64, bool)>),
     ContactsWritten(Vec<ContactEntry>),
     AprsSettingsWritten((Vec<u8>, Extras)),
 
@@ -713,6 +718,9 @@ async fn run_loop(
                         &ctx,
                         WorkerEvent::AprsLoaded { heard, msgs, contacts, aprs_settings },
                     );
+                    if let Ok(place) = active.read_radio_place().await {
+                        emit(&ev_tx, &ctx, WorkerEvent::RadioPlace(place));
+                    }
                 }
 
                 WorkerCmd::SendAprsMsg { to, text } => {
@@ -872,7 +880,10 @@ async fn run_loop(
 
                 // ---- Firmware Studio ----
                 #[cfg(not(target_arch = "wasm32"))]
-                WorkerCmd::RunFirmwareUpdate { port_name, ffw_bytes, dev_unsigned } => {
+                WorkerCmd::RunFirmwareUpdate { port_name, ffw_bytes, dev_unsigned, battery_go_on } => {
+                    if !battery_guard(&mut link, "updating", battery_go_on, &ev_tx, &ctx).await {
+                        continue;
+                    }
                     let (transport, send_reboot) = if let Some(existing) = link.take() {
                         if existing.kind() == TransportKind::Cable {
                             (existing.into_transport(), true)
@@ -976,7 +987,10 @@ async fn run_loop(
                     }
                 }
 
-                WorkerCmd::RunStockRestore { backup_bin, backup_name, confirmed_uid, stock_btf } => {
+                WorkerCmd::RunStockRestore { backup_bin, backup_name, confirmed_uid, stock_btf, battery_go_on } => {
+                    if !battery_guard(&mut link, "going back to stock", battery_go_on, &ev_tx, &ctx).await {
+                        continue;
+                    }
                     let Some(active) = link.take() else {
                         emit(&ev_tx, &ctx, WorkerEvent::Error("Connect to the radio over USB cable first to run Back to Stock.".into()));
                         continue;
@@ -1108,6 +1122,30 @@ fn base_sub_mask(with_ble_ui: bool) -> u8 {
         m |= event::SUB_UI;
     }
     m
+}
+
+/// Decision 477: check the connected radio's battery before writing firmware or stock data. Emits the refusal or advice;
+/// `false` when the step must not start. With no link (the radio is in its bootloader) there is nothing to read.
+async fn battery_guard(
+    link: &mut Option<AsyncLink>,
+    what: &str,
+    go_on: bool,
+    ev_tx: &std_mpsc::Sender<WorkerEvent>,
+    ctx: &egui::Context,
+) -> bool {
+    let Some(active) = link.as_mut() else { return true };
+    let pct = active.read_battery_pct().await;
+    match rustplug_link_io::client::battery_check(pct, what, go_on) {
+        Ok(None) => true,
+        Ok(Some(advice)) => {
+            emit(ev_tx, ctx, WorkerEvent::Notice(advice));
+            true
+        }
+        Err(why) => {
+            emit(ev_tx, ctx, WorkerEvent::Error(why));
+            false
+        }
+    }
 }
 
 async fn close_existing(link: &mut Option<AsyncLink>, auth: &mut Option<PendingAuth>) {
@@ -1243,6 +1281,9 @@ async fn read_all(
     let aprs_msgs = active.read_aprs_messages().await.ok();
     let event_log = active.read_event_log(500).await.ok();
     let satellites = active.read_satellites().await.ok();
+    if let Ok(place) = active.read_radio_place().await {
+        emit(ev_tx, ctx, WorkerEvent::RadioPlace(place));
+    }
 
     emit(
         ev_tx,

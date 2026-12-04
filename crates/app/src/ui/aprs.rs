@@ -17,7 +17,9 @@ use ferrite_console_core::lists::{self, QuickMessage, Waypoint, QUICK_COUNT};
 use ferrite_console_core::settings::{Extras, Kind, Plan as SettingsPlan};
 use rustplug_link_io::ContactEntry;
 
+use crate::history::{History, Measure, Sample};
 use crate::theme::{self, Palette};
+use crate::units;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum AprsSubTab {
@@ -41,6 +43,7 @@ pub struct AprsUiActions {
     pub write_waypoints: Option<(Vec<Waypoint>, Vec<Waypoint>)>,
     pub import_waypoints_csv: bool,
     pub export_waypoints_csv: Option<String>,
+    pub export_waypoints_gpx: Option<String>,
     pub write_contacts: Option<(Vec<ContactEntry>, Vec<String>)>,
     pub import_contacts_csv: bool,
     pub export_contacts_csv: Option<String>,
@@ -91,6 +94,16 @@ pub struct AprsUiState {
     pub map_zoom: f32,
     pub map_show_heard: bool,
     pub map_show_waypoints: bool,
+
+    /// LINK-66: the radio's own place `(lat, lon, from_gps)` for distances; `None` until read or when it has none.
+    pub me: Option<(f64, f64, bool)>,
+    /// GPS-16 (MENU 0 6 4): the radio's units, refreshed from the settings record each frame.
+    units: u8,
+
+    /// Station graphs (Console decision 397): readings recorded while connected, persisted for 3 days.
+    pub history: History,
+    /// The station whose graphs are open under Heard.
+    graph_call: Option<String>,
 }
 
 impl Default for AprsUiState {
@@ -129,6 +142,10 @@ impl Default for AprsUiState {
             map_zoom: 1.8,
             map_show_heard: true,
             map_show_waypoints: true,
+            me: None,
+            units: units::METRIC,
+            history: History::default(),
+            graph_call: None,
         }
     }
 }
@@ -137,6 +154,7 @@ impl AprsUiState {
     pub fn on_push_event(&mut self, ev: &RadioPushEvent) {
         match ev {
             RadioPushEvent::Heard { station, .. } => {
+                self.history.record(station, rustplug_link_io::time::unix_ms());
                 self.heard.retain(|s| s.call != station.call);
                 self.heard.insert(0, station.clone());
             }
@@ -156,6 +174,12 @@ impl AprsUiState {
             }
             _ => {}
         }
+    }
+
+    /// A heard list read from the radio: shown, and each station's readings recorded for its graphs.
+    pub fn set_heard(&mut self, list: Vec<AprsStation>) {
+        self.history.record_all(&list, rustplug_link_io::time::unix_ms());
+        self.heard = list;
     }
 
     pub fn set_quick(&mut self, list: Vec<QuickMessage>) {
@@ -208,7 +232,12 @@ impl AprsUiState {
         added
     }
 
+    /// Waypoints from a CSV (name,latitude,longitude[,source]) or GPX 1.1 file (decision 396); a name already in the
+    /// list is replaced. Returns how many were taken.
     pub fn import_waypoints_csv_text(&mut self, text: &str) -> usize {
+        if crate::gpx::looks_like_gpx(text) {
+            return self.import_waypoints_gpx_text(text);
+        }
         let mut added = 0usize;
         for (idx, line) in text.lines().enumerate() {
             let line = line.trim();
@@ -242,6 +271,28 @@ impl AprsUiState {
                 }
                 added += 1;
             }
+        }
+        added
+    }
+
+    fn import_waypoints_gpx_text(&mut self, text: &str) -> usize {
+        let mut added = 0usize;
+        for pt in crate::gpx::parse(text) {
+            let wp = Waypoint {
+                name: pt.name,
+                lat: (pt.lat * 1e7).round() as i32,
+                lon: (pt.lon * 1e7).round() as i32,
+                source: "link".into(),
+            };
+            if lists::check_waypoint(&wp).is_some() {
+                continue;
+            }
+            if let Some(ex) = self.waypoints.iter_mut().find(|w| w.name == wp.name) {
+                *ex = wp;
+            } else {
+                self.waypoints.push(wp);
+            }
+            added += 1;
         }
         added
     }
@@ -298,6 +349,7 @@ impl AprsUiState {
         p: Palette,
     ) -> AprsUiActions {
         let mut actions = AprsUiActions::default();
+        self.units = units::of_settings(settings_rec);
 
         egui::CentralPanel::default()
             .frame(Frame::new().fill(p.bg).inner_margin(Margin::same(16)))
@@ -591,6 +643,7 @@ impl AprsUiState {
         });
 
         ui.add_space(10.0);
+        self.render_station_graphs(ui, p);
 
         let q = self.heard_filter.trim().to_ascii_lowercase();
         let rows: Vec<&AprsStation> = self
@@ -612,6 +665,19 @@ impl AprsUiState {
             .show(ui, |ui| {
                 let mut focus_map: Option<(f64, f64)> = None;
                 let mut msg_call: Option<String> = None;
+                let mut graph_req: Option<String> = None;
+                let (me, u) = (self.me, self.units);
+                match me {
+                    Some((lat, lon, gps)) => {
+                        ui.weak(format!(
+                            "Distances from the radio's {} ({lat:.4}, {lon:.4}), in its units (MENU 0 6 4).",
+                            if gps { "GPS fix" } else { "fixed position" }
+                        ));
+                    }
+                    None => {
+                        ui.weak("The radio has no position: no distances.");
+                    }
+                }
 
                 TableBuilder::new(ui)
                     .id_salt("aprs_heard_table")
@@ -622,11 +688,12 @@ impl AprsUiState {
                     .column(Column::exact(74.0))
                     .column(Column::exact(48.0))
                     .column(Column::exact(150.0))
-                    .column(Column::exact(115.0))
+                    .column(Column::exact(84.0))
+                    .column(Column::exact(150.0))
                     .column(Column::exact(120.0))
                     .column(Column::remainder().at_least(160.0))
                     .header(24.0, |mut h| {
-                        for col in ["Callsign", "Symbol", "Last Heard", "Pkts", "Position", "Speed / Alt", "Path", "Comment & Actions"] {
+                        for col in ["Callsign", "Symbol", "Last Heard", "Pkts", "Position", "Distance", "Speed / Alt", "Path", "Comment & Actions"] {
                             h.col(|ui| {
                                 ui.strong(col);
                             });
@@ -660,13 +727,24 @@ impl AprsUiState {
                                     ui.label("—");
                                 }
                             });
+                            row.col(|ui| match (me, s.lat, s.lon) {
+                                (Some((mlat, mlon, _)), Some(lat), Some(lon)) => {
+                                    ui.label(units::dist_bearing((mlat, mlon), (lat, lon), u));
+                                }
+                                _ => {
+                                    ui.weak("—");
+                                }
+                            });
                             row.col(|ui| {
                                 let mut parts = Vec::new();
                                 if let Some(sp) = s.speed.filter(|&v| v > 0) {
-                                    parts.push(format!("{sp} km/h"));
+                                    let (v, unit) = units::speed_in(sp as f64, u);
+                                    let course = s.course.map(|c| format!(" {c}°")).unwrap_or_default();
+                                    parts.push(format!("{} {unit}{course}", v.round() as i64));
                                 }
                                 if let Some(alt) = s.alt_m {
-                                    parts.push(format!("{alt} m"));
+                                    let (v, unit) = units::alt_in(alt as f64, u);
+                                    parts.push(format!("{} {unit}", v.round() as i64));
                                 }
                                 ui.label(parts.join(" · "));
                             });
@@ -677,6 +755,15 @@ impl AprsUiState {
                                 ui.horizontal(|ui| {
                                     if ui.small_button("Msg").clicked() {
                                         msg_call = Some(s.call.clone());
+                                    }
+                                    let n = self.history.of(&s.call).len();
+                                    if ui
+                                        .add_enabled(n > 0, egui::Button::new("Graphs").small())
+                                        .on_hover_text(format!("{n} readings recorded while connected"))
+                                        .on_disabled_hover_text("No speed, altitude or weather recorded for this station yet")
+                                        .clicked()
+                                    {
+                                        graph_req = Some(s.call.clone());
                                     }
                                     ui.label(&s.comment);
                                 });
@@ -694,7 +781,69 @@ impl AprsUiState {
                     self.compose_to = call;
                     self.sub = AprsSubTab::Messages;
                 }
+                if let Some(call) = graph_req {
+                    self.graph_call = if self.graph_call.as_deref() == Some(call.as_str()) { None } else { Some(call) };
+                }
             });
+    }
+
+    /// Station graphs (Console decision 397): one small chart per measure the station sends, in the radio's units.
+    fn render_station_graphs(&mut self, ui: &mut egui::Ui, p: Palette) {
+        let Some(call) = self.graph_call.clone() else { return };
+        let samples: Vec<Sample> = self.history.of(&call).to_vec();
+        let u = self.units;
+        let mut close = false;
+        let mut forget = false;
+        Frame::new()
+            .fill(p.surface)
+            .stroke(Stroke::new(1.0_f32, p.line))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(Margin::same(10))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.strong(format!("{call}: station graphs"));
+                    ui.weak(format!("{} readings", samples.len()));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("✕ Close").clicked() {
+                            close = true;
+                        }
+                        if ui
+                            .small_button("Forget all recorded readings")
+                            .on_hover_text("Clears the station graphs kept on this computer for every station")
+                            .clicked()
+                        {
+                            forget = true;
+                        }
+                    });
+                });
+                if samples.len() < 2 {
+                    ui.weak(
+                        "The radio keeps only the latest; RustPlug records each reading it sees while connected, \
+                         for 3 days, and draws them here.",
+                    );
+                }
+                let charts: Vec<(Measure, Vec<(f64, f64)>, &'static str)> = Measure::ALL
+                    .iter()
+                    .filter_map(|&m| {
+                        let pts: Vec<(f64, f64)> =
+                            samples.iter().filter_map(|s| m.get(s).map(|v| (s.t, m.convert(v, u).0))).collect();
+                        (!pts.is_empty()).then(|| (m, pts, m.convert(0.0, u).1))
+                    })
+                    .collect();
+                ui.horizontal_wrapped(|ui| {
+                    for (m, pts, unit) in &charts {
+                        line_chart(ui, p, m.title(), unit, m.digits(), pts);
+                    }
+                });
+            });
+        if close {
+            self.graph_call = None;
+        }
+        if forget {
+            self.history.forget();
+            self.graph_call = None;
+        }
+        ui.add_space(8.0);
     }
 
     fn render_map(&mut self, ui: &mut egui::Ui, p: Palette) {
@@ -832,15 +981,35 @@ impl AprsUiState {
                     if rect.contains(pt) {
                         painter.circle_filled(pt, 5.5, Color32::from_rgb(240, 172, 62));
                         painter.circle_stroke(pt, 5.5, Stroke::new(1.2_f32, Color32::BLACK));
+                        let dist = self
+                            .me
+                            .map(|(mlat, mlon, _)| format!(" · {}", units::dist_bearing((mlat, mlon), (lat, lon), self.units)))
+                            .unwrap_or_default();
                         painter.text(
                             pt + Vec2::new(7.0, 0.0),
                             egui::Align2::LEFT_CENTER,
-                            format!("{} ({})", s.call, s.symbol_name),
+                            format!("{} ({}){dist}", s.call, s.symbol_name),
                             FontId::monospace(11.5),
                             Color32::WHITE,
                         );
                     }
                 }
+            }
+        }
+
+        // The radio's own place (LINK-66)
+        if let Some((lat, lon, _)) = self.me {
+            let pt = project(lat, lon);
+            if rect.contains(pt) {
+                painter.circle_stroke(pt, 8.0, Stroke::new(2.0_f32, Color32::from_rgb(110, 231, 140)));
+                painter.circle_filled(pt, 3.0, Color32::from_rgb(110, 231, 140));
+                painter.text(
+                    pt + Vec2::new(10.0, -8.0),
+                    egui::Align2::LEFT_CENTER,
+                    "This radio",
+                    FontId::proportional(11.5),
+                    Color32::from_rgb(170, 245, 190),
+                );
             }
         }
     }
@@ -884,7 +1053,7 @@ impl AprsUiState {
                 }
 
                 ui.separator();
-                if ui.button("Import CSV…").clicked() {
+                if ui.button("Import CSV / GPX…").on_hover_text("CSV (name,latitude,longitude) or GPX 1.1 waypoints").clicked() {
                     actions.import_waypoints_csv = true;
                 }
                 if ui
@@ -902,6 +1071,17 @@ impl AprsUiState {
                         ));
                     }
                     actions.export_waypoints_csv = Some(csv);
+                }
+                if ui
+                    .add_enabled(!self.waypoints.is_empty(), egui::Button::new("Export GPX…"))
+                    .clicked()
+                {
+                    let pts: Vec<crate::gpx::GpxPoint> = self
+                        .waypoints
+                        .iter()
+                        .map(|w| crate::gpx::GpxPoint { name: w.name.clone(), lat: w.lat as f64 / 1e7, lon: w.lon as f64 / 1e7 })
+                        .collect();
+                    actions.export_waypoints_gpx = Some(crate::gpx::to_gpx(&pts, "RustPlug"));
                 }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -943,6 +1123,7 @@ impl AprsUiState {
             .show(ui, |ui| {
                 let mut del_idx: Option<usize> = None;
                 let mut focus_map: Option<(f64, f64)> = None;
+                let (me, u) = (self.me, self.units);
 
                 TableBuilder::new(ui)
                     .id_salt("waypoints_table")
@@ -952,10 +1133,11 @@ impl AprsUiState {
                     .column(Column::exact(180.0))
                     .column(Column::exact(110.0))
                     .column(Column::exact(110.0))
+                    .column(Column::exact(96.0))
                     .column(Column::exact(84.0))
                     .column(Column::remainder().at_least(120.0))
                     .header(24.0, |mut h| {
-                        for col in ["#", "Name", "Latitude", "Longitude", "Source", "Actions"] {
+                        for col in ["#", "Name", "Latitude", "Longitude", "Distance", "Source", "Actions"] {
                             h.col(|ui| {
                                 ui.strong(col);
                             });
@@ -978,6 +1160,14 @@ impl AprsUiState {
                             });
                             row.col(|ui| {
                                 ui.monospace(format!("{lon:.5}"));
+                            });
+                            row.col(|ui| match me {
+                                Some((mlat, mlon, _)) => {
+                                    ui.label(units::dist_bearing((mlat, mlon), (lat, lon), u));
+                                }
+                                None => {
+                                    ui.weak("—");
+                                }
                             });
                             row.col(|ui| {
                                 ui.label(&w.source);
@@ -1349,6 +1539,51 @@ impl AprsUiState {
             }
         }
     }
+}
+
+/// A small time-series chart: `pts` are `(unix_ms, value)`, oldest first. Hover shows the nearest reading.
+fn line_chart(ui: &mut egui::Ui, p: Palette, title: &str, unit: &str, digits: usize, pts: &[(f64, f64)]) {
+    let size = Vec2::new(280.0, 120.0);
+    ui.vertical(|ui| {
+        let last = pts.last().map(|&(_, v)| format!("{v:.digits$} {unit}")).unwrap_or_default();
+        ui.horizontal(|ui| {
+            ui.strong(title);
+            ui.weak(last);
+        });
+        let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::hover());
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 4.0, p.bg);
+        painter.rect_stroke(rect, 4.0, Stroke::new(1.0_f32, p.line), egui::StrokeKind::Inside);
+        let (t0, t1) = (pts.first().map_or(0.0, |x| x.0), pts.last().map_or(1.0, |x| x.0));
+        let (mut lo, mut hi) = pts.iter().fold((f64::MAX, f64::MIN), |(a, b), &(_, v)| (a.min(v), b.max(v)));
+        if (hi - lo).abs() < 1e-9 {
+            lo -= 1.0;
+            hi += 1.0;
+        }
+        let inner = rect.shrink2(Vec2::new(8.0, 14.0));
+        let at = |t: f64, v: f64| -> Pos2 {
+            let x = if t1 > t0 { (t - t0) / (t1 - t0) } else { 0.5 };
+            Pos2::new(inner.left() + x as f32 * inner.width(), inner.bottom() - ((v - lo) / (hi - lo)) as f32 * inner.height())
+        };
+        let line: Vec<Pos2> = pts.iter().map(|&(t, v)| at(t, v)).collect();
+        if line.len() > 1 {
+            painter.add(egui::Shape::line(line.clone(), Stroke::new(1.6_f32, p.blue)));
+        }
+        for q in &line {
+            painter.circle_filled(*q, 2.2, p.blue);
+        }
+        let small = FontId::proportional(10.0);
+        painter.text(rect.left_top() + Vec2::new(4.0, 1.0), egui::Align2::LEFT_TOP, format!("{hi:.digits$}"), small.clone(), p.sub);
+        painter.text(rect.left_bottom() + Vec2::new(4.0, -1.0), egui::Align2::LEFT_BOTTOM, format!("{lo:.digits$}"), small, p.sub);
+        if let Some(hp) = resp.hover_pos() {
+            if let Some((i, q)) = line.iter().enumerate().min_by(|a, b| (a.1.x - hp.x).abs().total_cmp(&(b.1.x - hp.x).abs())) {
+                painter.circle_stroke(*q, 4.5, Stroke::new(1.5_f32, p.text));
+                let ago_min = ((rustplug_link_io::time::unix_ms() - pts[i].0) / 60_000.0).max(0.0);
+                let when = if ago_min < 90.0 { format!("{ago_min:.0} min ago") } else { format!("{:.1} h ago", ago_min / 60.0) };
+                resp.on_hover_text(format!("{:.digits$} {unit}, {when}", pts[i].1));
+            }
+        }
+    });
 }
 
 fn fmt_ago(ago_s: u32) -> String {

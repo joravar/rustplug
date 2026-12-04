@@ -60,6 +60,8 @@ pub struct FirmwareUiState {
 
     // 1. Update tab
     pub dev_unsigned: bool,
+    /// Decision 477: the owner said to go on with the radio's battery under 50% (under 30% is always refused).
+    pub battery_go_on: bool,
     pub ffw_name: String,
     pub ffw_bytes: Option<Vec<u8>>,
     pub ffw_parsed: Option<Result<Ffw, Vec<String>>>,
@@ -98,6 +100,7 @@ impl Default for FirmwareUiState {
             sub: FirmwareSubTab::Update,
             selected_port: String::new(),
             dev_unsigned: false,
+            battery_go_on: false,
             ffw_name: String::new(),
             ffw_bytes: None,
             ffw_parsed: None,
@@ -446,6 +449,7 @@ impl FirmwareUiState {
                             }
 
                             ui.add_space(10.0);
+                            battery_go_on_box(ui, &mut self.battery_go_on, p);
                             if let Some(bytes) = &self.ffw_bytes {
                                 let port_opt = (!self.selected_port.is_empty()).then(|| self.selected_port.clone());
                                 if ui
@@ -727,6 +731,7 @@ impl FirmwareUiState {
                     .restore_stock_check
                     .as_ref()
                     .is_some_and(|c| c.problems.is_empty());
+                battery_go_on_box(ui, &mut self.battery_go_on, p);
                 if ui
                     .add_enabled(
                         connected.is_some() && !busy && b_ok && s_ok,
@@ -937,5 +942,17 @@ impl FirmwareUiState {
                     }
                 }
             });
+    }
+}
+
+/// Decision 477 (UPD-29, BACKUP-7.5): RustPlug reads the radio's battery before writing firmware or stock data.
+/// Under 50% it stops unless this is ticked; under 30% it always refuses.
+fn battery_go_on_box(ui: &mut egui::Ui, go_on: &mut bool, p: Palette) {
+    ui.checkbox(go_on, "Go on with the battery under 50%").on_hover_text(
+        "Before writing, RustPlug reads the radio's battery. Under 50% it stops unless this is ticked; under 30% it \
+         always refuses: a radio that goes flat part way can be left without working firmware.",
+    );
+    if *go_on {
+        ui.colored_label(p.amber, "Charge the radio to over 50% first if you can.");
     }
 }
