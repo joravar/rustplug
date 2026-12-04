@@ -6,9 +6,9 @@
   <title>RustPlug — Codeplug Studio</title>
   
 <script type="module">
-import init, * as bindings from './rustplug-9cfafb6a26b9f2e7.js';
+import init, * as bindings from './rustplug-110746bebb83bd0a.js';
 
-const wasm = await init({ module_or_path: './rustplug-c989f1486ba3ec59_bg.wasm' });
+const wasm = await init({ module_or_path: './rustplug-95ddc795d16aaaf2_bg.wasm' });
 
 
 window.wasmBindings = bindings;
@@ -32,7 +32,7 @@ dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
       height: 100%;
     }
   </style>
-<link rel="modulepreload" href="./rustplug-9cfafb6a26b9f2e7.js" crossorigin="anonymous" integrity="sha384-ZtIAkUfzozL/j0gbSlfSUZuWr+cKQjcRHj4GGB6k+Bzt+RFOG83W/C1noFLVKq4F"><link rel="preload" href="./rustplug-c989f1486ba3ec59_bg.wasm" crossorigin="anonymous" integrity="sha384-3aaVEFwvE74PGP+Pha4asyOtESxPJ7Ty2e5YJXMxvf1NEJgYrtfUIozd9UrTWLSg" as="fetch" type="application/wasm"></head>
+<link rel="modulepreload" href="./rustplug-110746bebb83bd0a.js" crossorigin="anonymous" integrity="sha384-I1mYgcaZ9H6Q0DVe63xycIxM1gjPPufL0K/K2dw9Bcu7Y+vzaX2KjTjOM+tjsFyC"><link rel="preload" href="./rustplug-95ddc795d16aaaf2_bg.wasm" crossorigin="anonymous" integrity="sha384-TDiP8DbGlp25bD0NeaZhN4Vg7HtJaLMUNQt65SzVKuu1vAYA5D/LKxGtMpUjveDt" as="fetch" type="application/wasm"></head>
 <body>
   <canvas id="rustplug_canvas"></canvas>
 </body>
