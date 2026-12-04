@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use egui::RichText;
 use egui_extras::{Column, TableBuilder};
-use ferrite_console_core::channels::{Position, POWERS};
+use ferrite_console_core::channels::{ChanView, Position, POWERS};
 use rustplug_lint::{apply_fix, FixAction, LintIssue, Severity};
 
 use crate::editor::{BandFilter, ChannelFilter, EditorState, TableRow, TxFilter, ZoneFilter};
@@ -45,10 +45,13 @@ pub struct ChannelsUiState {
     pub selected: Option<u16>,
     pub checked: BTreeSet<u16>,
     pub last_checked: Option<u16>,
-    pos_buf_for: Option<u16>,
+    // The text fields are keyed by channel number *and* the record's value they were filled from, so they refresh when
+    // the record changes underneath them (Read, Demo radio, opening a file, undo, bulk edits) and not only when another
+    // channel is picked; typing doesn't change the record until Set, so an edit in progress is kept.
+    pos_buf_for: Option<(u16, String)>,
     pos_buf: String,
     pos_err: Option<String>,
-    tx_buf_for: Option<u16>,
+    tx_buf_for: Option<(u16, String)>,
     tx_buf: String,
     tx_err: Option<String>,
 }
@@ -60,6 +63,23 @@ impl ChannelsUiState {
         self.pos_err = None;
         self.tx_buf_for = None;
         self.tx_err = None;
+    }
+
+    /// Refills the TX and position fields from channel `num` when it is a different channel, or the same channel
+    /// whose stored value has changed since the field was filled.
+    fn sync_buffers(&mut self, num: u16, ch: &ChanView) {
+        let pos = ch.pos.map(|p| p.text()).unwrap_or_default();
+        if self.pos_buf_for.as_ref() != Some(&(num, pos.clone())) {
+            self.pos_buf = pos.clone();
+            self.pos_buf_for = Some((num, pos));
+            self.pos_err = None;
+        }
+        let tx = ch.tx_text();
+        if self.tx_buf_for.as_ref() != Some(&(num, tx.clone())) {
+            self.tx_buf = tx.clone();
+            self.tx_buf_for = Some((num, tx));
+            self.tx_err = None;
+        }
     }
 
     pub fn render(
@@ -605,16 +625,7 @@ impl ChannelsUiState {
         let mut req_del = false;
         let mut req_fix: Option<FixAction> = None;
 
-        if self.pos_buf_for != Some(sel_num) {
-            self.pos_buf_for = Some(sel_num);
-            self.pos_buf = edited.pos.map(|p| p.text()).unwrap_or_default();
-            self.pos_err = None;
-        }
-        if self.tx_buf_for != Some(sel_num) {
-            self.tx_buf_for = Some(sel_num);
-            self.tx_buf = edited.tx_text();
-            self.tx_err = None;
-        }
+        self.sync_buffers(sel_num, &edited);
 
         let zones: Vec<(u16, String)> = editor
             .table
@@ -938,5 +949,30 @@ impl ChannelsUiState {
             actions.dirty = true;
             actions.status = Some(format!("Deleted channel #{sel_num} (Ctrl+Z to undo)."));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inspector_fields_follow_a_new_table_with_the_same_channel_selected() {
+        let mut ui = ChannelsUiState::default();
+        let old = ChanView::new(1, 29_600_000);
+        ui.select_channel(1);
+        ui.sync_buffers(1, &old);
+        assert_eq!(ui.tx_buf, old.tx_text());
+
+        // Typing is kept while the record is unchanged...
+        ui.tx_buf = "29.7".into();
+        ui.sync_buffers(1, &old);
+        assert_eq!(ui.tx_buf, "29.7");
+
+        // ...but a new table (Read, Demo radio, a file) with channel 1 still selected refills it.
+        let new = ChanView::new(1, 146_520_000);
+        ui.sync_buffers(1, &new);
+        assert_eq!(ui.tx_buf, new.tx_text());
+        assert_ne!(ui.tx_buf, old.tx_text());
     }
 }

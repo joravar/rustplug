@@ -134,6 +134,14 @@ pub enum LinkError {
     Transport(String),
 }
 
+impl LinkError {
+    /// The radio answered "unknown type": it doesn't have this feature at all (the Demo radio, or older firmware),
+    /// as against refusing this particular request.
+    pub fn is_unsupported(&self) -> bool {
+        matches!(self, LinkError::RadioStatus { status, .. } if *status == Status::UnknownType as u8)
+    }
+}
+
 /// Synchronous byte-exchange transport (kept for quick unit tests / DemoRadio).
 pub trait SyncTransport {
     fn name(&self) -> &str;
@@ -301,5 +309,19 @@ mod tests {
         assert!(bad.is_empty(), "unexpected decode warnings: {bad:?}");
         assert_eq!(set.channels.len(), client.info.channels as usize);
         assert_eq!(set.zones.len(), client.info.zones as usize);
+    }
+
+    #[test]
+    fn demo_radio_lacking_a_feature_is_unsupported_not_an_error() {
+        let mut c = LinkClient::connect(DemoTransport::new()).expect("connect to demo radio");
+        // The clock (0x63) is one of the requests the Demo radio doesn't model.
+        let err = LinkClient::ask_raw(&mut c.transport, &mut c.session, &mut c.clock_ms, 0x63, &[0; 4])
+            .err()
+            .expect("the demo radio has no clock");
+        assert!(err.is_unsupported(), "{err}");
+
+        let refused = LinkError::RadioStatus { ty: 0x63, status: Status::BadArg as u8, reason: "bad".into() };
+        assert!(!refused.is_unsupported());
+        assert!(!LinkError::Timeout { ty: 0x63 }.is_unsupported());
     }
 }
