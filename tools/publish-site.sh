@@ -33,7 +33,7 @@ else
   git worktree add -q --detach "$WT"
   git -C "$WT" checkout -q --orphan gh-pages
 fi
-git -C "$WT" rm -rq --ignore-unmatch . >/dev/null
+find "$WT" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
 cp -r "$OUT/." "$WT/"
 git -C "$WT" add -A
 if git -C "$WT" diff --cached --quiet; then
