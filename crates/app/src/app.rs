@@ -45,6 +45,8 @@ const DRAFT_STORAGE_KEY: &str = "rustplug.draft.v1";
 const PACKS_STORAGE_KEY: &str = "rustplug.zone_packs.v1";
 const HISTORY_STORAGE_KEY: &str = "rustplug.station_history.v1";
 const THEME_STORAGE_KEY: &str = "rustplug.theme.v1";
+/// Your callsign for the Hardware Simulator's radio (in place of the firmware sample's VA7FER).
+const SIM_CALL_STORAGE_KEY: &str = "rustplug.sim_callsign.v1";
 
 /// Top-level sidebar sections covering 100% of Ferrite Console + Firmware Studio + Simulator.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -165,6 +167,7 @@ impl RustPlugApp {
         let mut codeplug_ui = CodeplugUiState::default();
         let mut aprs_ui = AprsUiState::default();
         let mut notice_line = None;
+        let mut simulator_ui = SimulatorUiState::default();
 
         if let Some(storage) = cc.storage {
             if let Some(t) = storage.get_string(THEME_STORAGE_KEY) {
@@ -186,6 +189,11 @@ impl RustPlugApp {
             if let Some(raw_packs) = storage.get_string(PACKS_STORAGE_KEY) {
                 if let Ok(packs) = serde_json::from_str::<Vec<ZonePack>>(&raw_packs) {
                     codeplug_ui.packs = packs;
+                }
+            }
+            if let Some(call) = storage.get_string(SIM_CALL_STORAGE_KEY) {
+                if !call.is_empty() {
+                    simulator_ui.apply_callsign(&call);
                 }
             }
             if let Some(raw) = storage.get_string(HISTORY_STORAGE_KEY) {
@@ -242,7 +250,7 @@ impl RustPlugApp {
             satellites_ui: SatellitesUiState::default(),
             sstv_ui: SstvUiState::default(),
             firmware_ui: FirmwareUiState::default(),
-            simulator_ui: SimulatorUiState::default(),
+            simulator_ui,
             activity_ui: ActivityUiState::default(),
             terminal_ui: TerminalUiState::default(),
             lint_ui,
@@ -1169,40 +1177,9 @@ impl RustPlugApp {
         egui::TopBottomPanel::top("connection_bar")
             .frame(bar_frame)
             .show(ctx, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    let dot_color = if self.busy.is_some() {
-                        p.amber
-                    } else if self.connected.is_some() {
-                        p.green
-                    } else {
-                        p.dim
-                    };
-                    theme::status_dot(ui, dot_color);
-                    ui.label(RichText::new(&self.status_line).strong());
-
-                    if let Some(info) = &self.connected {
-                        let who = if info.callsign.is_empty() {
-                            "no callsign"
-                        } else {
-                            &info.callsign
-                        };
-                        ui.label(
-                            RichText::new(format!(
-                                "·  {who} · {} · {} · {} ch · {} zones",
-                                info.firmware, info.build, info.channels, info.zones
-                            ))
-                            .color(p.sub),
-                        );
-                        // TX-52 (Ferrite 0.9.10): the radio's own PTT is off while Console is on the cable.
-                        if info.kind == TransportKind::Cable && cable_blocks_ptt(&info.firmware) {
-                            ui.label(RichText::new("⚠ PTT off while on cable").color(p.amber)).on_hover_text(
-                                "Ferrite 0.9.10 and later turn the radio's PTT off while it is connected over the \
-                                 cable. It works again about 10 s after you disconnect. Bluetooth doesn't block \
-                                 PTT, and RustPlug's own remote PTT still works.",
-                            );
-                        }
-                    }
-
+                // Buttons are laid out first (right to left) so they always keep their room; the status text then
+                // gets what is left and is cut with "…" instead of running under them.
+                ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
                             .button(self.theme_mode.icon_label())
@@ -1336,8 +1313,44 @@ impl RustPlugApp {
                                 self.worker.send(WorkerCmd::ReadAll);
                             }
                         }
+
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            let dot_color = if self.busy.is_some() {
+                                p.amber
+                            } else if self.connected.is_some() {
+                                p.green
+                            } else {
+                                p.dim
+                            };
+                            theme::status_dot(ui, dot_color);
+                            let mut text = self.status_line.clone();
+                            if let Some(info) = &self.connected {
+                                let who = if info.callsign.is_empty() { "no callsign" } else { &info.callsign };
+                                text.push_str(&format!(
+                                    "  ·  {who} · {} · {} · {} ch · {} zones",
+                                    info.firmware, info.build, info.channels, info.zones
+                                ));
+                            }
+                            ui.add(egui::Label::new(RichText::new(&text).strong()).truncate())
+                                .on_hover_text(&text);
+                        });
                     });
                 });
+
+                // TX-52 (Ferrite 0.9.10): the radio's own PTT is off while Console is on the cable. Its own line, so
+                // the bar's buttons never get pushed over.
+                if let Some(info) = self.connected.as_ref() {
+                    if info.kind == TransportKind::Cable && cable_blocks_ptt(&info.firmware) {
+                        ui.label(
+                            RichText::new(
+                                "⚠ The radio's PTT is off while it is connected over the cable (Ferrite 0.9.10+). It \
+                                 works again about 10 s after you disconnect; Bluetooth doesn't block it.",
+                            )
+                            .small()
+                            .color(p.amber),
+                        );
+                    }
+                }
 
                 // Pending Layout 2 -> 3 Migration Banner (`Finish the update…`)
                 if self
@@ -2184,6 +2197,7 @@ impl eframe::App for RustPlugApp {
         if let Ok(json) = serde_json::to_string(&self.editor.to_draft()) {
             storage.set_string(DRAFT_STORAGE_KEY, json);
         }
+        storage.set_string(SIM_CALL_STORAGE_KEY, self.simulator_ui.callsign.clone());
         if let Ok(packs_json) = serde_json::to_string(&self.codeplug_ui.packs) {
             storage.set_string(PACKS_STORAGE_KEY, packs_json);
         }
@@ -2690,6 +2704,18 @@ impl eframe::App for RustPlugApp {
                 }
                 if let Some(e) = act.error {
                     self.error_line = Some(e);
+                }
+                if let Some((call, region)) = act.callsign_applied {
+                    // The radio says its callsign and region in INFO at connect: show the new ones now.
+                    if connected_to_sim {
+                        if let Some(info) = self.connected.as_mut() {
+                            info.callsign = call.clone();
+                            info.region = region;
+                        }
+                        self.lint_ui.config.region = Region::from_radio_byte(region);
+                        self.recompute_lint();
+                    }
+                    self.notice_line = Some(format!("The simulated radio's callsign is now {call}."));
                 }
             }
 

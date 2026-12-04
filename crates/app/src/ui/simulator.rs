@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use egui::{ColorImage, CornerRadius, Frame, Margin, RichText, Sense, Stroke, TextureHandle, TextureOptions, Vec2};
 use ferrite_core::keys::Key;
+use ferrite_core::txplan::Region;
 use rustplug_fw_studio::media::encode_rgb_u32_png;
 use rustplug_fw_studio::simcore::{Event as SimEvent, SimCore, KEYMAP};
 use rustplug_fw_studio::SharedSim;
@@ -21,6 +22,8 @@ pub struct SimulatorUiActions {
     pub connect_studio: Option<Arc<SharedSim>>,
     pub save_png: Option<(String, Vec<u8>)>,
     pub error: Option<String>,
+    /// The simulated radio's callsign was changed here: (callsign, its stored region byte), to keep and to show.
+    pub callsign_applied: Option<(String, u8)>,
 }
 
 pub struct SimulatorUiState {
@@ -29,6 +32,56 @@ pub struct SimulatorUiState {
     texture: Option<TextureHandle>,
     pub show_redraw_flash: bool,
     pub scale: usize,
+    /// Your callsign for the simulated radio (empty: the firmware sample's own); kept between sessions.
+    pub callsign: String,
+    callsign_buf: String,
+}
+
+/// A callsign the radio takes: 3 to 7 letters and digits, with at least one of each (no SSID).
+pub fn valid_callsign(call: &str) -> bool {
+    (3..=7).contains(&call.len())
+        && call.bytes().all(|b| b.is_ascii_alphanumeric())
+        && call.bytes().any(|b| b.is_ascii_digit())
+        && call.bytes().any(|b| b.is_ascii_alphabetic())
+}
+
+/// The country a callsign's prefix belongs to (ITU allocations), as the radio's transmit-plan region; None where
+/// the prefix alone doesn't say.
+pub fn region_for_call(call: &str) -> Option<Region> {
+    let c = call.trim().to_ascii_uppercase();
+    let b = c.as_bytes();
+    let (a, n) = (*b.first()?, b.get(1).copied().unwrap_or(b'0'));
+    let two = &c[..c.len().min(2)];
+    Some(match a {
+        b'K' | b'N' | b'W' => Region::Us,
+        b'A' if (b'A'..=b'L').contains(&n) => Region::Us,
+        b'V' if matches!(n, b'A' | b'E' | b'O' | b'Y') => Region::Canada,
+        b'C' if matches!(n, b'Y' | b'Z') => Region::Canada,
+        b'V' if n == b'K' => Region::Australia,
+        b'Z' if matches!(n, b'L' | b'M') => Region::NewZealand,
+        b'J' if (b'A'..=b'S').contains(&n) => Region::Japan,
+        b'7' | b'8' if (b'J'..=b'N').contains(&n) => Region::Japan,
+        b'G' | b'M' => Region::Uk,
+        b'2' if matches!(n, b'D' | b'E' | b'I' | b'J' | b'M' | b'U' | b'W') => Region::Uk,
+        b'D' if (b'A'..=b'R').contains(&n) => Region::Europe,
+        b'F' | b'I' => Region::Europe,
+        _ if matches!(
+            two,
+            "EA" | "EB" | "EC" | "ED" | "EE" | "EF" | "EG" | "EH" | "EI" | "EJ" | "ON" | "OO" | "OP" | "OQ" | "OR" | "OS"
+                | "OT" | "PA" | "PB" | "PC" | "PD" | "PE" | "PF" | "PG" | "PH" | "PI" | "OE" | "HB" | "SM" | "SA" | "SB"
+                | "SC" | "SD" | "SE" | "SF" | "SG" | "SH" | "SI" | "SJ" | "SK" | "SL" | "OH" | "OF" | "OG" | "OI"
+                | "OZ" | "OU" | "OV" | "OW" | "LA" | "LB" | "LC" | "LD" | "LE" | "LF" | "LG" | "LH" | "LI" | "LJ"
+                | "LK" | "LL" | "LM" | "LN" | "SP" | "SN" | "SO" | "SQ" | "SR" | "HF" | "3Z" | "OK" | "OL" | "OM"
+                | "HA" | "HG" | "YO" | "YP" | "YQ" | "YR" | "LZ" | "SV" | "SW" | "SX" | "SY" | "SZ" | "J4" | "S5"
+                | "9A" | "CT" | "CQ" | "CR" | "CS" | "LX" | "ES" | "YL" | "LY" | "OD" | "9H" | "5B" | "C4" | "H2"
+                | "P3" | "T7" | "HV" | "3A" | "TF" | "OY" | "E7" | "Z3" | "YU" | "YT" | "4O" | "ZA" | "ER" | "UR"
+                | "US" | "UT" | "UU" | "UV" | "UW" | "UX" | "UY" | "UZ" | "EM" | "EN" | "EO"
+        ) =>
+        {
+            Region::Europe
+        }
+        _ => return None,
+    })
 }
 
 impl Default for SimulatorUiState {
@@ -43,6 +96,8 @@ impl Default for SimulatorUiState {
             texture: None,
             show_redraw_flash: false,
             scale: 1,
+            callsign: String::new(),
+            callsign_buf: String::new(),
         }
     }
 }
@@ -50,6 +105,27 @@ impl Default for SimulatorUiState {
 impl SimulatorUiState {
     pub fn shared_sim(&self) -> Arc<SharedSim> {
         Arc::clone(&self.sim)
+    }
+
+    /// Gives the simulated radio `call` as its callsign (MENU's Callsign setting), and the region its prefix
+    /// says when it says one. Returns the callsign as taken and the radio's region byte (as `INFO` sends it), or
+    /// None for a callsign the radio wouldn't take.
+    pub fn apply_callsign(&mut self, call: &str) -> Option<(String, u8)> {
+        let call = call.trim().to_ascii_uppercase();
+        if !valid_callsign(&call) {
+            return None;
+        }
+        let mut g = self.sim.lock().ok()?;
+        let set = g.app_mut().settings_mut();
+        set.set_callsign(call.as_bytes());
+        if let Some(r) = region_for_call(&call) {
+            set.set_region(Some(r));
+        }
+        let region = set.region;
+        drop(g);
+        self.callsign = call.clone();
+        self.callsign_buf = call.clone();
+        Some((call, region))
     }
 
     pub fn render(
@@ -148,6 +224,30 @@ impl SimulatorUiState {
                             .clicked()
                         {
                             actions.connect_studio = Some(self.shared_sim());
+                        }
+
+                        ui.separator();
+                        ui.label("Callsign");
+                        let edit = ui.add(
+                            egui::TextEdit::singleline(&mut self.callsign_buf)
+                                .desired_width(72.0)
+                                .char_limit(7)
+                                .hint_text("VA7FER"),
+                        );
+                        let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        let want = self.callsign_buf.trim().to_ascii_uppercase();
+                        let ok = valid_callsign(&want);
+                        if (ui
+                            .add_enabled(ok && want != self.callsign, egui::Button::new("Set"))
+                            .on_hover_text(
+                                "The simulated radio's callsign (and its region from the prefix), kept for next time",
+                            )
+                            .on_disabled_hover_text("3 to 7 letters and digits, no SSID")
+                            .clicked()
+                            || enter && ok && want != self.callsign)
+                            && !want.is_empty()
+                        {
+                            actions.callsign_applied = self.apply_callsign(&want);
                         }
 
                         ui.separator();
@@ -281,5 +381,43 @@ impl SimulatorUiState {
             });
 
         actions
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn callsign_prefixes_give_the_radio_region() {
+        for (c, r) in [
+            ("K1ABC", Some(Region::Us)),
+            ("W1AW", Some(Region::Us)),
+            ("KD2ABC", Some(Region::Us)),
+            ("AA1A", Some(Region::Us)),
+            ("VA7FER", Some(Region::Canada)),
+            ("VE3KPW", Some(Region::Canada)),
+            ("G4ABC", Some(Region::Uk)),
+            ("2E0XYZ", Some(Region::Uk)),
+            ("DL1ABC", Some(Region::Europe)),
+            ("JA1XYZ", Some(Region::Japan)),
+            ("VK2ABC", Some(Region::Australia)),
+            ("ZL1AB", Some(Region::NewZealand)),
+            ("XX9ZZ", None),
+        ] {
+            assert_eq!(region_for_call(c), r, "{c}");
+        }
+        assert!(valid_callsign("K1ABC"));
+        assert!(!valid_callsign("K1ABC-9") && !valid_callsign("ABCD") && !valid_callsign("12"));
+    }
+
+    #[test]
+    fn the_simulated_radio_takes_your_callsign_and_region() {
+        let mut s = SimulatorUiState::default();
+        let (call, region) = s.apply_callsign(" k1abc ").expect("taken");
+        assert_eq!(call, "K1ABC");
+        assert_eq!(region, 1, "US is the radio region byte 1");
+        assert_eq!(s.sim.lock().unwrap().app().callsign(), b"K1ABC");
+        assert!(s.apply_callsign("K1ABC-9").is_none());
     }
 }

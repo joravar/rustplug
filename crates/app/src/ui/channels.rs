@@ -714,22 +714,24 @@ impl ChannelsUiState {
                             }
 
                             ui.label("Quick Shift");
-                            ui.horizontal_wrapped(|ui| {
-                                for (lbl, shift) in [
-                                    ("Simplex", ""),
-                                    ("-600k", "-600k"),
-                                    ("+600k", "+600k"),
-                                    ("-5M", "-5M"),
-                                    ("+5M", "+5M"),
+                            // Two explicit rows (a wrapped row inside the grid overlapped the Mode row below it).
+                            ui.vertical(|ui| {
+                                for row in [
+                                    &[("Simplex", ""), ("-600k", "-600k"), ("+600k", "+600k")][..],
+                                    &[("-5M", "-5M"), ("+5M", "+5M")][..],
                                 ] {
-                                    if ui.small_button(lbl).clicked() {
-                                        if let Ok(next) = edited.with_shift(shift) {
-                                            edited = next;
-                                            self.tx_buf = edited.tx_text();
-                                            self.tx_err = None;
-                                            changed = true;
+                                    ui.horizontal(|ui| {
+                                        for &(lbl, shift) in row {
+                                            if ui.small_button(lbl).clicked() {
+                                                if let Ok(next) = edited.with_shift(shift) {
+                                                    edited = next;
+                                                    self.tx_buf = edited.tx_text();
+                                                    self.tx_err = None;
+                                                    changed = true;
+                                                }
+                                            }
                                         }
-                                    }
+                                    });
                                 }
                             });
                             ui.end_row();
