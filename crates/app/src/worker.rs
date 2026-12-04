@@ -120,7 +120,8 @@ pub enum WorkerCmd {
         file_built: u32,
         now_unix: u32,
     },
-    SyncClock(u32),
+    /// Set the radio's UTC clock. `quiet` (the automatic sync on connect) says nothing if the radio has no clock.
+    SyncClock { now_unix: u32, quiet: bool },
 
     // SSTV Pictures
     ReadSstv,
@@ -851,10 +852,16 @@ async fn run_loop(
                     }
                 }
 
-                WorkerCmd::SyncClock(now_unix) => {
+                WorkerCmd::SyncClock { now_unix, quiet } => {
                     let Some(active) = link.as_mut() else { continue };
                     match active.set_clock(now_unix).await {
                         Ok(()) => emit(&ev_tx, &ctx, WorkerEvent::ClockSynced(now_unix)),
+                        // A radio with no settable clock (the Demo radio): nothing to say when it was automatic.
+                        Err(e) if e.is_unsupported() => {
+                            if !quiet {
+                                emit(&ev_tx, &ctx, WorkerEvent::Notice("This radio has no clock to set.".into()));
+                            }
+                        }
                         Err(e) => emit(&ev_tx, &ctx, WorkerEvent::Error(format!("Set UTC clock: {e}"))),
                     }
                 }
@@ -870,6 +877,11 @@ async fn run_loop(
                         .await;
                     match res {
                         Ok(slots) => emit(&ev_tx, &ctx, WorkerEvent::SstvLoaded { slots, wrote: false }),
+                        Err(e) if e.is_unsupported() => emit(
+                            &ev_tx,
+                            &ctx,
+                            WorkerEvent::Notice("This radio has no SSTV pictures to read.".into()),
+                        ),
                         Err(e) => emit(&ev_tx, &ctx, WorkerEvent::Error(format!("Read SSTV: {e}"))),
                     }
                 }

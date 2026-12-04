@@ -382,7 +382,10 @@ impl RustPlugApp {
                         });
                     }
                     if self.satellites_ui.set_clock_on_connect {
-                        self.worker.send(WorkerCmd::SyncClock(SatellitesUiState::now_unix()));
+                        self.worker.send(WorkerCmd::SyncClock {
+                            now_unix: SatellitesUiState::now_unix(),
+                            quiet: true,
+                        });
                     }
                 }
                 WorkerEvent::ReadComplete { set, presets, settings, warnings } => {
@@ -2526,7 +2529,7 @@ impl eframe::App for RustPlugApp {
                     });
                 }
                 if let Some(ts) = act.sync_clock {
-                    self.worker.send(WorkerCmd::SyncClock(ts));
+                    self.worker.send(WorkerCmd::SyncClock { now_unix: ts, quiet: false });
                 }
                 if act.import_catalog_json {
                     file_io::pick_text_file(
