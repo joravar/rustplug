@@ -1,5 +1,5 @@
 //! KISS TNC over TCP: relays the radio's KISS port (Ferrite KISS-6, MENU 0 5 8 on Cable) to network clients such
-//! as Direwolf, Xastir, APRSIS32, YAAC or PinPoint, on the usual KISS/TCP port 8001.
+//! as Xastir, YAAC, APRSIS32, PinPoint or Direwolf's `kissutil`, on the usual KISS/TCP port 8001.
 //!
 //! While 0 5 8 is on Cable the radio treats every byte on the cable as KISS, so the bridge owns the serial port in
 //! raw mode; a link session can still run over Bluetooth. Bytes from the radio go to every client as they come.
@@ -11,7 +11,7 @@ pub const FEND: u8 = 0xC0;
 /// Frame escape.
 pub const FESC: u8 = 0xDB;
 
-/// The default KISS-over-TCP port (Direwolf's).
+/// The default KISS-over-TCP port: the one Direwolf serves its own TNC on, so change it if Direwolf runs here too.
 pub const DEFAULT_PORT: u16 = 8001;
 
 /// Longest frame kept: an AX.25 frame is at most ~330 bytes; anything far longer is junk.
