@@ -247,3 +247,13 @@ impl AsyncTransport for WebBleTransport {
         })
     }
 }
+
+/// A transport dropped without `close` (a connect that failed) still lets go of the radio's Bluetooth link.
+impl Drop for WebBleTransport {
+    fn drop(&mut self) {
+        self.closing.set(true);
+        if self.device.gatt().connected() {
+            self.device.gatt().disconnect();
+        }
+    }
+}

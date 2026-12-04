@@ -4,7 +4,7 @@
 //! opens at 115200 8N1 with a 64 KB buffer, recovers from non-fatal framing/overrun errors,
 //! and feeds bytes into an async channel for `AsyncLink`.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use ferrite_console_core::timing::CABLE_BAUD;
@@ -39,6 +39,8 @@ extern "C" {
     fn get_info(this: &SerialPort) -> JsValue;
     #[wasm_bindgen(method, js_name = addEventListener)]
     fn add_event_listener(this: &SerialPort, event: &str, listener: &js_sys::Function);
+    #[wasm_bindgen(method, js_name = removeEventListener)]
+    fn remove_event_listener(this: &SerialPort, event: &str, listener: &js_sys::Function);
 
     type ReadableStreamLike;
     #[wasm_bindgen(method, js_name = getReader)]
@@ -91,7 +93,30 @@ pub struct WebSerialTransport {
     port: SerialPort,
     rx: mpsc::UnboundedReceiver<TransportEvent>,
     closing: Rc<Cell<bool>>,
+    /// The read loop's current reader: cancelled to unlock the port's stream, without which `port.close()` is
+    /// refused and the port stays open (and busy for every other tab and program) until the page goes away.
+    reader: Rc<RefCell<Option<StreamReader>>>,
+    /// Resolves when the read loop has released its reader.
+    loop_done: Option<futures::channel::oneshot::Receiver<()>>,
+    closed: bool,
     _disconnect_cb: Closure<dyn FnMut()>,
+}
+
+/// Cancels the read loop's reader, waits for the loop to let go of the stream, then closes the port, as Ferrite
+/// Console's `shut()` does.
+async fn shut(
+    port: &SerialPort,
+    reader: &Rc<RefCell<Option<StreamReader>>>,
+    loop_done: Option<futures::channel::oneshot::Receiver<()>>,
+) {
+    let cancel = reader.borrow().as_ref().map(|r| r.cancel());
+    if let Some(p) = cancel {
+        let _ = JsFuture::from(p).await;
+    }
+    if let Some(done) = loop_done {
+        let _ = done.await;
+    }
+    let _ = JsFuture::from(port.close()).await;
 }
 
 impl WebSerialTransport {
@@ -160,9 +185,12 @@ impl WebSerialTransport {
         // Spawn background reader loop for Web Serial readable stream.
         let port_for_loop: SerialPort = JsValue::from(&port).unchecked_into();
         let closing_loop = Rc::clone(&closing);
+        let reader_slot: Rc<RefCell<Option<StreamReader>>> = Rc::new(RefCell::new(None));
+        let reader_loop = Rc::clone(&reader_slot);
+        let (done_tx, done_rx) = futures::channel::oneshot::channel::<()>();
         spawn_local(async move {
             let mut non_fatal_count = 0u32;
-            while !closing_loop.get() {
+            'streams: while !closing_loop.get() {
                 let readable_val = port_for_loop.readable();
                 if readable_val.is_null() || readable_val.is_undefined() {
                     if !closing_loop.get() {
@@ -172,7 +200,9 @@ impl WebSerialTransport {
                 }
                 let readable: ReadableStreamLike = readable_val.unchecked_into();
                 let reader = readable.get_reader();
-                loop {
+                *reader_loop.borrow_mut() = Some(JsValue::from(&reader).unchecked_into());
+                // Every way out of this loop releases the reader, so the port can close.
+                let again = loop {
                     match JsFuture::from(reader.read()).await {
                         Ok(chunk_obj) => {
                             let done = Reflect::get(&chunk_obj, &JsValue::from_str("done"))
@@ -180,32 +210,28 @@ impl WebSerialTransport {
                                 .and_then(|v| v.as_bool())
                                 .unwrap_or(false);
                             if done {
-                                reader.release_lock();
-                                return;
+                                break false; // cancelled: closing
                             }
                             if let Ok(val) = Reflect::get(&chunk_obj, &JsValue::from_str("value")) {
                                 if !val.is_null() && !val.is_undefined() {
-                                    let arr = Uint8Array::new(&val);
-                                    let bytes = arr.to_vec();
+                                    let bytes = Uint8Array::new(&val).to_vec();
                                     if !bytes.is_empty()
                                         && ev_tx.unbounded_send(TransportEvent::Data(bytes)).is_err()
                                     {
                                         let _ = JsFuture::from(reader.cancel()).await;
-                                        reader.release_lock();
-                                        return;
+                                        break false; // nobody is listening any more
                                     }
                                 }
                             }
                         }
                         Err(e) => {
                             let name = js_err_name(&e);
-                            reader.release_lock();
                             if !closing_loop.get()
                                 && NON_FATAL_ERRORS.contains(&name.as_str())
                                 && non_fatal_count < 20
                             {
                                 non_fatal_count += 1;
-                                break; // Re-acquire readable stream
+                                break true; // the port hands out a new stream: read on
                             }
                             if !closing_loop.get() {
                                 let _ = ev_tx.unbounded_send(TransportEvent::Closed(format!(
@@ -213,14 +239,29 @@ impl WebSerialTransport {
                                     js_err(e)
                                 )));
                             }
-                            return;
+                            break false;
                         }
                     }
+                };
+                *reader_loop.borrow_mut() = None;
+                reader.release_lock();
+                if !again {
+                    break 'streams;
                 }
             }
+            let _ = done_tx.send(());
         });
 
-        Ok(Self { label, port, rx: ev_rx, closing, _disconnect_cb: disconnect_cb })
+        Ok(Self {
+            label,
+            port,
+            rx: ev_rx,
+            closing,
+            reader: reader_slot,
+            loop_done: Some(done_rx),
+            closed: false,
+            _disconnect_cb: disconnect_cb,
+        })
     }
 }
 
@@ -258,9 +299,28 @@ impl AsyncTransport for WebSerialTransport {
 
     fn close<'a>(&'a mut self) -> BoxFuture<'a, ()> {
         self.closing.set(true);
-        self.rx.close();
+        self.closed = true;
+        let done = self.loop_done.take();
         Box::pin(async move {
-            let _ = JsFuture::from(self.port.close()).await;
+            shut(&self.port, &self.reader, done).await;
+            self.rx.close();
         })
+    }
+}
+
+/// A transport dropped without `close` (a connect that failed, say: HELLO unanswered) still lets go of the port,
+/// so the next try, in this tab or any other program, can open it.
+impl Drop for WebSerialTransport {
+    fn drop(&mut self) {
+        // The listener's closure is freed with this transport: the port must not call it after.
+        self.port.remove_event_listener("disconnect", self._disconnect_cb.as_ref().unchecked_ref());
+        if self.closed {
+            return;
+        }
+        self.closing.set(true);
+        let port: SerialPort = JsValue::from(&self.port).unchecked_into();
+        let reader = Rc::clone(&self.reader);
+        let done = self.loop_done.take();
+        spawn_local(async move { shut(&port, &reader, done).await });
     }
 }
