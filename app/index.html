@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RustPlug — Codeplug Studio</title>
+  
+<script type="module">
+import init, * as bindings from './rustplug-9cfafb6a26b9f2e7.js';
+
+const wasm = await init({ module_or_path: './rustplug-c989f1486ba3ec59_bg.wasm' });
+
+
+window.wasmBindings = bindings;
+
+
+dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
+
+</script>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #0b0d10;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+  </style>
+<link rel="modulepreload" href="./rustplug-9cfafb6a26b9f2e7.js" crossorigin="anonymous" integrity="sha384-ZtIAkUfzozL/j0gbSlfSUZuWr+cKQjcRHj4GGB6k+Bzt+RFOG83W/C1noFLVKq4F"><link rel="preload" href="./rustplug-c989f1486ba3ec59_bg.wasm" crossorigin="anonymous" integrity="sha384-3aaVEFwvE74PGP+Pha4asyOtESxPJ7Ty2e5YJXMxvf1NEJgYrtfUIozd9UrTWLSg" as="fetch" type="application/wasm"></head>
+<body>
+  <canvas id="rustplug_canvas"></canvas>
+</body>
+</html>

@@ -1,0 +1,503 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RustPlug manual · 0.9.10</title>
+<meta name="description" content="How to use RustPlug with the Radtel RT-950 Pro and Ferrite firmware: connecting, channels, Live View, settings, APRS, satellites, firmware, the simulator and bridges.">
+<link rel="stylesheet" href="../style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%230b5bd3'/%3E%3Cpath d='M7 9h2v6H7zm4-3h2v12h-2zm4 3h2v6h-2z' fill='white'/%3E%3C/svg%3E">
+<script src="../site.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <div class="top-in">
+    <a class="brand" href="../"><span class="brand-mark"><svg viewBox="0 0 24 24"><path d="M3 8h4v8H3zm7-5h4v18h-4zm7 5h4v8h-4z"/></svg></span>RUSTPLUG</a>
+    <nav class="nav">
+      <a href="../#features">Features</a>
+      <a href="../#download">Download</a>
+      <a href="./">Manual</a>
+      <a href="../app/">Open in browser</a>
+    </nav>
+    <div class="nav-r">
+      <a href="https://github.com/joravar/rustplug">Source</a>
+      <button class="theme-btn" type="button">☾ Dark</button>
+    </div>
+  </div>
+</header>
+
+<div class="doc">
+<nav class="toc" aria-label="Chapters">
+  <h2>User guide</h2>
+  <ol>
+    <li><a href="#getting-started">Getting started</a>
+      <ol><li><a href="#download">Get RustPlug</a></li><li><a href="#first-run">First run</a></li><li><a href="#window">The window</a></li></ol></li>
+    <li><a href="#connecting">Connecting a radio</a>
+      <ol><li><a href="#cable">USB cable</a></li><li><a href="#bluetooth">Bluetooth</a></li><li><a href="#read-write">Read and write</a></li><li><a href="#files">Codeplug files</a></li></ol></li>
+    <li><a href="#channels">Channels and zones</a>
+      <ol><li><a href="#edit-channel">Edit a channel</a></li><li><a href="#many">Change many channels</a></li><li><a href="#zones">Zones</a></li><li><a href="#presets">Range presets</a></li><li><a href="#library">Add from Library</a></li><li><a href="#chirp">CHIRP files</a></li></ol></li>
+    <li><a href="#live">Live View and audio</a>
+      <ol><li><a href="#keys">Pressing keys</a></li><li><a href="#tune">Tune a slot</a></li><li><a href="#listen">Listen and record</a></li></ol></li>
+    <li><a href="#settings">Radio settings</a></li>
+    <li><a href="#aprs">APRS</a></li>
+    <li><a href="#decoders">Pager and decoders</a></li>
+    <li><a href="#satellites">Satellites</a></li>
+    <li><a href="#sstv">SSTV pictures</a></li>
+    <li><a href="#firmware">Firmware</a>
+      <ol><li><a href="#update">Update Ferrite</a></li><li><a href="#install">First-time install</a></li><li><a href="#stock">Back to stock</a></li><li><a href="#ssb">HF SSB patch</a></li><li><a href="#build">Build firmware</a></li></ol></li>
+    <li><a href="#simulator">Hardware Simulator</a></li>
+    <li><a href="#bridges">Bridges</a>
+      <ol><li><a href="#rigctld">Hamlib rigctld</a></li><li><a href="#kiss">KISS TNC</a></li></ol></li>
+    <li><a href="#tools">Linter, packs and logs</a></li>
+    <li><a href="#trouble">Problems and known issues</a></li>
+  </ol>
+  <div class="print"><a href="quick-reference.html">Quick reference (print)</a></div>
+</nav>
+
+<main class="article" id="main">
+<header>
+  <h1>RustPlug manual</h1>
+  <p>For RustPlug 0.9.10 with Ferrite 0.9.10 on the Radtel RT-950 Pro.</p>
+  <p>Each section starts with <b>why</b> you would use it, then the steps. Names in <span class="ui">boxes</span> are buttons and labels in the app; <kbd>keys</kbd> are keys on your computer's keyboard.</p>
+  <ol class="chapter-list">
+    <li><a href="#getting-started">Getting started</a></li>
+    <li><a href="#connecting">Connecting a radio</a></li>
+    <li><a href="#channels">Channels and zones</a></li>
+    <li><a href="#live">Live View and audio</a></li>
+    <li><a href="#settings">Radio settings</a></li>
+    <li><a href="#aprs">APRS</a></li>
+    <li><a href="#decoders">Pager and decoders</a></li>
+    <li><a href="#satellites">Satellites</a></li>
+    <li><a href="#sstv">SSTV pictures</a></li>
+    <li><a href="#firmware">Firmware</a></li>
+    <li><a href="#simulator">Hardware Simulator</a></li>
+    <li><a href="#bridges">Bridges</a></li>
+    <li><a href="#tools">Linter, packs and logs</a></li>
+    <li><a href="#trouble">Problems and known issues</a></li>
+  </ol>
+</header>
+
+<!-- ───────────────────────── 1 ───────────────────────── -->
+<section class="chapter" id="getting-started">
+  <div class="num">Chapter 1</div>
+  <h2>Getting started</h2>
+  <p class="intro">Get RustPlug running and find your way around the window.</p>
+
+  <h3 id="download">Get RustPlug<a class="anchor" href="#download">#</a></h3>
+  <p class="why"><b>Why</b> RustPlug needs no installer. Pick the build for your computer, or use it in the browser.</p>
+  <table>
+    <tr><th>Computer</th><th>What to do</th></tr>
+    <tr><td>Windows 10 or 11 (64-bit)</td><td>Download <code>RustPlug-0.9.10-windows-x64-portable.exe</code> and run it. If SmartScreen warns about an unknown publisher, choose <span class="ui">More info</span> → <span class="ui">Run anyway</span>.</td></tr>
+    <tr><td>Linux (x86_64)</td><td>Download <code>RustPlug-0.9.10-linux-x86_64.tar.gz</code>, unpack it and run <code>./rustplug</code>. For the USB cable your user must be able to open serial ports (on most systems, join the <code>dialout</code> group).</td></tr>
+    <tr><td>Any desktop with Chrome or Edge</td><td>Open the <a href="../app/">browser version</a>. Chrome and Edge support the USB cable (Web Serial) and Bluetooth (Web Bluetooth); other browsers can use the Demo radio and Simulator only.</td></tr>
+  </table>
+  <p>All three builds have Ferrite 0.9.10 built in, so you can install or update the firmware with no other download.</p>
+
+  <h3 id="first-run">First run<a class="anchor" href="#first-run">#</a></h3>
+  <p class="why"><b>Why</b> The welcome box asks how to reach your radio. You can also look around first, with no radio at all.</p>
+  <figure><img src="../img/welcome.png" alt="The welcome box with four choices: USB Programming Cable, Bluetooth, Live RT-950 Pro Firmware Simulator, and Demo radio." width="515" height="515" loading="lazy" style="max-width:420px"><figcaption>The welcome box.</figcaption></figure>
+  <ol>
+    <li>Choose <span class="ui">USB Programming Cable</span> or <span class="ui">Bluetooth</span> to connect a radio (<a href="#connecting">Chapter 2</a>).</li>
+    <li>Or choose <span class="ui">Live RT-950 Pro Firmware Simulator</span> to run Ferrite inside the app and connect to that (<a href="#simulator">Chapter 11</a>).</li>
+    <li>Or choose <span class="ui">Demo radio</span> for a small sample codeplug in memory: everything works, nothing reaches a real radio.</li>
+    <li>Or choose <span class="ui">Look around / Build firmware offline</span> to close the box with nothing connected.</li>
+  </ol>
+  <p>RustPlug keeps your work between sessions: when it starts it restores the last channel table as a local draft, and says so in a green banner.</p>
+
+  <h3 id="window">The window<a class="anchor" href="#window">#</a></h3>
+  <ul>
+    <li><strong>Left sidebar:</strong> the pages. Radio pages at the top; <em>Firmware &amp; bench</em> (Firmware Studio, Hardware Simulator); <em>Tools &amp; more</em> (Event Log, Terminal, Bridges, Codeplug Linter, Codeplugs &amp; Packs, About). A number badge on <span class="ui">Codeplug Linter</span> counts problems in your channels.</li>
+    <li><strong>Connection bar</strong> (top): a dot and what you are connected to (radio, callsign, firmware flavour, channel and zone counts). On the right: <span class="ui">Read</span>, <span class="ui">Write…</span>, <span class="ui">Disconnect</span>, the <span class="ui">File ▾</span> menu and the light/dark switch. When nothing is connected the same place has <span class="ui">Connect with cable</span>, <span class="ui">Bluetooth</span>, <span class="ui">Demo radio</span> and <span class="ui">Simulator</span>.</li>
+    <li><strong>Banners</strong> under the bar: green for done, red for errors. Close one with <span class="ui">×</span>.</li>
+  </ul>
+</section>
+
+<!-- ───────────────────────── 2 ───────────────────────── -->
+<section class="chapter" id="connecting">
+  <div class="num">Chapter 2</div>
+  <h2>Connecting a radio</h2>
+  <p class="intro">RustPlug talks to a radio running Ferrite over the USB programming cable or Bluetooth. A radio still on stock firmware can only be reached by Firmware Studio, to install Ferrite.</p>
+
+  <h3 id="cable">USB programming cable<a class="anchor" href="#cable">#</a></h3>
+  <p class="why"><b>Why</b> The cable is the fastest link and the only one that can flash firmware, stream receive audio and upload SSTV pictures.</p>
+  <ol>
+    <li>Plug the programming cable into the radio's accessory jack and the computer, and turn the radio on.</li>
+    <li>Click <span class="ui">Connect with cable</span>. Pick the cable's serial port if asked (on Windows a <code>COM</code> port; on Linux <code>/dev/ttyUSB0</code> or similar).</li>
+    <li>RustPlug reads the radio's identity and channels. The dot turns green and the bar shows the radio.</li>
+  </ol>
+  <p>The link runs at 115200 baud. Live View can switch it to 230400 for faster screen updates.</p>
+  <div class="note"><p>If the radio's KISS port is set to the cable (<code>MENU 0 5 8</code> = Cable), the cable carries only packet data and RustPlug can't talk over it. Set it back, or use Bluetooth. See <a href="#kiss">KISS TNC</a>.</p></div>
+
+  <h3 id="bluetooth">Bluetooth<a class="anchor" href="#bluetooth">#</a></h3>
+  <p class="why"><b>Why</b> No cable: handy at the desk or in the car. Channels, Live View, APRS, satellites and the event log all work.</p>
+  <ol>
+    <li>Turn on the radio's Bluetooth.</li>
+    <li>Click <span class="ui">Bluetooth</span>. RustPlug scans; pick your radio from the list (<span class="ui">Scan Again</span> if it isn't there).</li>
+    <li>In the browser, Chrome or Edge shows its own device picker instead.</li>
+  </ol>
+  <p>Firmware flashing, receive audio and SSTV upload need the cable.</p>
+
+  <h3 id="read-write">Read and write<a class="anchor" href="#read-write">#</a></h3>
+  <p class="why"><b>Why</b> RustPlug edits a copy of the radio's channels. Nothing changes on the radio until you write.</p>
+  <ol>
+    <li><span class="ui">Read</span> loads the channels, zones and presets from the radio into the table.</li>
+    <li>Edit as much as you like. The local draft is kept even if you close RustPlug.</li>
+    <li><span class="ui">Write…</span> shows what will change, then sends it to the radio.</li>
+  </ol>
+  <p>Settings, APRS, satellites and other pages have their own <span class="ui">Write</span> buttons for their own data.</p>
+
+  <h3 id="files">Codeplug files<a class="anchor" href="#files">#</a></h3>
+  <p class="why"><b>Why</b> Keep backups, share setups, or move a codeplug between radios.</p>
+  <ul>
+    <li><span class="ui">File ▾</span> → <span class="ui">Open .ferrite codeplug…</span> loads a file into the table.</li>
+    <li><span class="ui">File ▾</span> → <span class="ui">Save .ferrite codeplug (8 parts)…</span> saves channels, presets, settings, APRS, contacts, quick messages, waypoints and DTMF memories in one file, the same format Ferrite Console uses.</li>
+    <li>To combine two codeplugs, use <a href="#tools">Diff &amp; Selective Merge</a>.</li>
+  </ul>
+</section>
+
+<!-- ───────────────────────── 3 ───────────────────────── -->
+<section class="chapter" id="channels">
+  <div class="num">Chapter 3</div>
+  <h2>Channels and zones</h2>
+  <p class="intro">The radio holds up to 4,000 channels, grouped into zones. The <span class="ui">Channels &amp; Zones</span> page has four tabs: <span class="ui">Channels</span>, <span class="ui">Zones</span>, <span class="ui">Range Presets</span> and <span class="ui">Add from Library</span>.</p>
+  <figure><img src="../img/channels.png" alt="The Channels table and, on the right, the channel inspector for channel 12, Downtown DCS." width="1384" height="860" loading="lazy"><figcaption>The channel table, with the inspector for the selected channel on the right.</figcaption></figure>
+
+  <h3 id="edit-channel">Edit a channel<a class="anchor" href="#edit-channel">#</a></h3>
+  <p class="why"><b>Why</b> The inspector shows every field of one channel and checks it as you type.</p>
+  <ol>
+    <li>Click a channel in the table. The inspector opens on the right.</li>
+    <li>Change the <span class="ui">Name (max 16)</span>, <span class="ui">RX (MHz)</span> and <span class="ui">TX (MHz)</span>.</li>
+    <li>For a repeater, use <span class="ui">Quick Shift</span>: <span class="ui">Simplex</span>, <span class="ui">-600k</span>, <span class="ui">+600k</span>, <span class="ui">-5M</span>, <span class="ui">+5M</span> set the TX frequency from the RX.</li>
+    <li>Set <span class="ui">Mode</span>, <span class="ui">TX Tone</span> and <span class="ui">RX Tone</span> (CTCSS like <code>100.0</code> or DCS like <code>D023N</code>), <span class="ui">Power</span>, <span class="ui">Step</span>, <span class="ui">Squelch</span> and <span class="ui">Zone</span>.</li>
+    <li>Tick <em>Flags</em> as needed: <span class="ui">RX Only (disable TX)</span>, <span class="ui">Skip during scan</span>, <span class="ui">Priority channel</span>, <span class="ui">Busy channel lockout</span>, <span class="ui">Reverse TX/RX</span>, <span class="ui">APRS channel</span>, <span class="ui">Hidden</span>.</li>
+  </ol>
+  <p>A green <span class="ui">✓ Valid radio record</span> means the radio will accept it. <span class="ui">Duplicate</span> copies the channel to the next free number; <span class="ui">Delete</span> empties it.</p>
+
+  <h3 id="many">Change many channels<a class="anchor" href="#many">#</a></h3>
+  <ul>
+    <li><strong>Find:</strong> type in the search box (name, MHz or number), or filter by zone, band and TX/RX-only. <span class="ui">Issues only</span> shows just the channels the linter flags.</li>
+    <li><strong>Select many:</strong> tick the boxes on the left. A bulk edit bar appears to change power, mode, zone and more for all of them at once.</li>
+    <li><strong>Reorder:</strong> the ▲▼ arrows move a channel; <span class="ui">Renumber…</span> packs or re-spaces the numbers.</li>
+    <li><strong>Undo:</strong> <span class="ui">Undo</span> and <span class="ui">Redo</span> go back up to 100 steps.</li>
+    <li><span class="ui">Show empty slots</span> lists the unused numbers too, so you can place a channel exactly.</li>
+  </ul>
+
+  <h3 id="zones">Zones<a class="anchor" href="#zones">#</a></h3>
+  <p class="why"><b>Why</b> Zones are the groups you flip through on the radio: Local, Repeaters, Air, Marine and so on.</p>
+  <ol>
+    <li>Open the <span class="ui">Zones</span> tab. Add a zone on the left, or pick one.</li>
+    <li>Set its <span class="ui">Name (max 16)</span>, <span class="ui">Dwell</span> (how long scan stays, or <em>Radio</em> for the radio's setting) and up to two priority channels.</li>
+    <li>Add member channels. A zone holds up to 256; the bar shows how full it is.</li>
+    <li><span class="ui">Filter in Channels ↗</span> jumps to the table showing only that zone.</li>
+  </ol>
+
+  <h3 id="presets">Range presets<a class="anchor" href="#presets">#</a></h3>
+  <p class="why"><b>Why</b> A range preset is a band the radio can scan in VFO, such as <em>Airband</em> or <em>2 m</em>, with frequencies to skip.</p>
+  <p>On the <span class="ui">Range Presets</span> tab give each preset a <span class="ui">Name (max 12)</span>, a <span class="ui">Start (MHz)</span> and <span class="ui">End (MHz)</span>, and up to 48 skipped frequencies (<span class="ui">+ Add skip</span>).</p>
+
+  <h3 id="library">Add from Library<a class="anchor" href="#library">#</a></h3>
+  <p class="why"><b>Why</b> Fill the radio quickly with ready channel sets, or repeaters near you.</p>
+  <ul>
+    <li><strong>Channel sets:</strong> US, Canada, international and quick sets (calling, NOAA weather, marine, airband and more). Tick what you want, pick a <span class="ui">Target Zone</span> and click <span class="ui">+ Add … Channel(s) to Codeplug</span>.</li>
+    <li><strong>Near Me:</strong> enter <span class="ui">Your Place</span> as latitude,longitude, a grid square such as <code>FN20</code>, or a GPS <code>$GPGGA</code> line. RustPlug lists repeaters and airports by distance. <span class="ui">Import Tile JSON / RepeaterBook CSV…</span> adds your own data.</li>
+    <li><strong>Crossband pair builder:</strong> picks a VHF and a UHF side for a crossband repeater and adds the pair to a zone.</li>
+    <li><strong>Live tune:</strong> with a radio connected, any library channel can be tuned straight into a slot to try it before adding it.</li>
+  </ul>
+  <p>Zones over 256 channels are split automatically.</p>
+
+  <h3 id="chirp">CHIRP files<a class="anchor" href="#chirp">#</a></h3>
+  <p><span class="ui">Import CHIRP…</span> reads a CHIRP CSV export from another radio; <span class="ui">Export CHIRP…</span> writes the table in the same format.</p>
+</section>
+
+<!-- ───────────────────────── 4 ───────────────────────── -->
+<section class="chapter" id="live">
+  <div class="num">Chapter 4</div>
+  <h2>Live View and audio</h2>
+  <p class="intro">See the radio's screen as it is right now and use it from the computer. The screen is drawn with Ferrite's own drawing code, so it matches the radio.</p>
+  <figure><img src="../img/live.png" alt="Live View: the radio face with the screen showing three slots, the side keys, the keypad, and the direct VFO tune panel on the right." width="870" height="808" loading="lazy" style="max-width:560px"><figcaption>Live View. The toolbar sets the screen size and shows or hides the keys.</figcaption></figure>
+
+  <h3 id="keys">Pressing keys<a class="anchor" href="#keys">#</a></h3>
+  <p class="why"><b>Why</b> Work the radio's menus with a mouse and keyboard, for example while it sits across the room on a cable.</p>
+  <ul>
+    <li><strong>Click</strong> a key for a short press. <strong>Hold</strong> it for 0.7 s, or <strong>right-click</strong>, for a long press.</li>
+    <li>Tick <span class="ui">Every click is a long press</span> to make every click long.</li>
+    <li>The <strong>scroll wheel</strong> over the radio turns the knob.</li>
+  </ul>
+  <table>
+    <tr><th>Keyboard</th><th>Radio key</th></tr>
+    <tr><td><kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd></td><td>Arrows</td></tr>
+    <tr><td><kbd>Enter</kbd></td><td>OK / MENU</td></tr>
+    <tr><td><kbd>Esc</kbd></td><td>BACK</td></tr>
+    <tr><td><kbd>S</kbd></td><td>A·B·C (slot)</td></tr>
+    <tr><td><kbd>V</kbd></td><td>V/M</td></tr>
+    <tr><td><kbd>Q</kbd> / <kbd>W</kbd></td><td>SIDE1 / SIDE2</td></tr>
+    <tr><td><kbd>0</kbd>–<kbd>9</kbd></td><td>Digits</td></tr>
+    <tr><td><kbd>[</kbd> <kbd>]</kbd> or the scroll wheel</td><td>Knob</td></tr>
+    <tr><td><kbd>Shift</kbd> + key</td><td>Long press</td></tr>
+  </table>
+  <p><strong>Macros:</strong> type a key sequence such as <code>MENU DOWN MENU</code> and click <span class="ui">▶ Run</span> to press them in order.</p>
+  <div class="note"><p>Live View never presses PTT A or PTT B, and macros can't either: the radio can't be made to transmit from here.</p></div>
+
+  <h3 id="tune">Tune a slot<a class="anchor" href="#tune">#</a></h3>
+  <p class="why"><b>Why</b> Put a frequency straight into slot A, B or C without pressing keys.</p>
+  <ol>
+    <li>In <span class="ui">Direct VFO Slot Tune</span> pick <span class="ui">Slot A</span>, <span class="ui">Slot B</span> or <span class="ui">Slot C</span>.</li>
+    <li>Enter the frequency, mode, an optional CTCSS/DCS tone and the shift in kHz.</li>
+    <li>Click <span class="ui">Tune Slot Now</span>.</li>
+  </ol>
+  <p><span class="ui">Tune from Library…</span> does the same from a library channel.</p>
+
+  <h3 id="listen">Listen and record<a class="anchor" href="#listen">#</a></h3>
+  <p class="why"><b>Why</b> Hear what the radio receives on the computer's speakers, and keep a recording.</p>
+  <ol>
+    <li>Connect with the USB cable (or the Simulator).</li>
+    <li>Click <span class="ui">Listen (12 kHz)</span>. The bar shows which slot opened squelch; use <span class="ui">Mute</span> and the volume slider as needed.</li>
+    <li>Click <span class="ui">● Record WAV</span> to start recording and again to save a 16-bit WAV file.</li>
+  </ol>
+  <p><span class="ui">Save PNG</span> saves the radio's screen as a picture.</p>
+</section>
+
+<!-- ───────────────────────── 5 ───────────────────────── -->
+<section class="chapter" id="settings">
+  <div class="num">Chapter 5</div>
+  <h2>Radio settings</h2>
+  <p class="intro">Every setting in the radio's menu, laid out the same way and searchable.</p>
+  <figure><img src="../img/settings.png" alt="Radio Settings: menu groups on the left, and the Watch and scan settings on the right." width="1384" height="500" loading="lazy"></figure>
+  <ol>
+    <li>Open <span class="ui">Radio Settings</span>. Groups on the left follow the radio's menu numbers: <code>0 1</code> Watch and scan, <code>0 2</code> Channels, <code>0 3</code> Tools, <code>0 4</code> Decoders and alerts, <code>0 5</code> APRS, <code>0 6</code> GPS and time, <code>0 7</code> Display, sound, power, <code>0 8</code> Transmit, <code>0 9</code> System.</li>
+    <li>Each setting shows its menu number (for example <code>0 1 2</code> Resume), so you can find it on the radio too. Settings marked <em>Advanced</em> are ones most people leave alone.</li>
+    <li>Type in <span class="ui">Search all settings…</span> to find one by name.</li>
+    <li>Click <span class="ui">Write…</span> to send your changes. If the radio's settings changed since you read them, RustPlug merges: it writes only what you changed and keeps the rest.</li>
+  </ol>
+  <h4>Extra groups</h4>
+  <ul>
+    <li><strong>Crossband repeater</strong> (<code>xb</code>): the crossband repeater's settings.</li>
+    <li><strong>ACARS frequencies</strong>: 8 of your own airband ACARS frequencies.</li>
+    <li><strong>Owner card</strong>: the owner details stored on the radio.</li>
+    <li><strong>DTMF Memories</strong> tab: 16 DTMF strings (<code>MENU 0 8 3</code>). Symbols 0–9, A–D, * and #; names up to 10 characters.</li>
+  </ul>
+</section>
+
+<!-- ───────────────────────── 6 ───────────────────────── -->
+<section class="chapter" id="aprs">
+  <div class="num">Chapter 6</div>
+  <h2>APRS</h2>
+  <p class="intro">Everything the radio's APRS mode keeps: messages, stations heard, waypoints and contacts. The <span class="ui">APRS &amp; Maps</span> page has seven tabs.</p>
+  <table>
+    <tr><th>Tab</th><th>What it does</th></tr>
+    <tr><td><span class="ui">Messages</span></td><td>The radio's inbox and outbox. Write a message (up to 67 characters) to a callsign and click <span class="ui">Send APRS Message</span>; the radio sends it. <span class="ui">Quick ▾</span> inserts a quick message.</td></tr>
+    <tr><td><span class="ui">Quick messages</span></td><td>The 9 canned texts on the radio. <span class="ui">Reset All to Factory</span> restores the defaults.</td></tr>
+    <tr><td><span class="ui">Heard</span></td><td>Stations the radio has heard, with position, distance and <em>station graphs</em> of their telemetry and weather over time. <span class="ui">Forget all recorded readings</span> clears the graphs.</td></tr>
+    <tr><td><span class="ui">Map</span></td><td>Heard stations and waypoints on a world map. Drag to pan, scroll to zoom, <span class="ui">Fit All</span> to see everything.</td></tr>
+    <tr><td><span class="ui">Waypoints</span></td><td>Up to 2,032 waypoints. <span class="ui">+ Add Waypoint</span>, or <span class="ui">Import CSV / GPX…</span> from a mapping app; export as CSV or GPX.</td></tr>
+    <tr><td><span class="ui">Contacts</span></td><td>Up to 1,016 callsigns with names. Add one, or import and export CSV.</td></tr>
+    <tr><td><span class="ui">Settings</span></td><td>The APRS menu (<code>MENU 0 5</code>): your callsign and SSID, beacon, path, symbol, units, auto-reply and retries. Click <span class="ui">Write to Radio</span>.</td></tr>
+  </table>
+  <p>To connect APRS programs on the computer to the radio's packet modem, see <a href="#kiss">KISS TNC</a>.</p>
+</section>
+
+<!-- ───────────────────────── 7 ───────────────────────── -->
+<section class="chapter" id="decoders">
+  <div class="num">Chapter 7</div>
+  <h2>Pager and decoders</h2>
+  <p class="intro">Ferrite decodes pager messages and several digital signals. This page shows what it caught.</p>
+  <ul>
+    <li><strong>POCSAG Pager Feed</strong> (512, 1200 and 2400 baud): messages as they arrive. The <em>Capcodes</em> sidebar counts messages per capcode; click one to filter. Search, and export as CSV. <span class="ui">⚙ Pager Settings (0 4 2) ▾</span> sets the pager frequency and options.</li>
+    <li><strong>Pager Capcode Names</strong>: name up to 16 capcodes so the radio shows names instead of numbers. Click <span class="ui">Write Pager Names…</span></li>
+    <li><strong>Other decoders:</strong> weather alerts (SAME), marine DSC and AIS, DTMF and Selcall, in one feed.</li>
+  </ul>
+</section>
+
+<!-- ───────────────────────── 8 ───────────────────────── -->
+<section class="chapter" id="satellites">
+  <div class="num">Chapter 8</div>
+  <h2>Satellites</h2>
+  <p class="intro">Ferrite can track FM satellites and tune for Doppler. RustPlug chooses which satellites the radio knows and keeps their orbits current.</p>
+  <figure><img src="../img/satellites.png" alt="Satellites page: a list of satellites with checkboxes, the ISS selected, its ground track on a map, and its transponders and passes." width="1147" height="680" loading="lazy"></figure>
+  <ol>
+    <li>Enter your location (<span class="ui">QTH</span>) as latitude, longitude. RustPlug shows its grid square and the magnetic declination there.</li>
+    <li>Tick the satellites you want, up to 32. <span class="ui">Pick Active (≤32)</span> picks the active ones for you; <span class="ui">Clear Picks</span> starts over.</li>
+    <li>Click a satellite to see its ground track, footprint, transponders and passes over you in the next 48 hours.</li>
+    <li>Click <span class="ui">Write … Satellites + Clock</span>. This writes the picks, the orbit data, the declination and the radio's UTC clock.</li>
+  </ol>
+  <ul>
+    <li><span class="ui">+ Custom TLE…</span> adds a satellite from its three-line orbit data.</li>
+    <li><span class="ui">Load sats.json…</span> loads a newer satellite list.</li>
+    <li>Tick <span class="ui">Sync UTC on connect</span> to set the radio's clock every time you connect, and <span class="ui">Auto-refresh TLEs daily</span> to keep orbits current.</li>
+  </ul>
+</section>
+
+<!-- ───────────────────────── 9 ───────────────────────── -->
+<section class="chapter" id="sstv">
+  <div class="num">Chapter 9</div>
+  <h2>SSTV pictures</h2>
+  <p class="intro">The radio stores four SSTV pictures: one to send (slot 0) and the last three received (slots 1–3).</p>
+  <ol>
+    <li>Click <span class="ui">↻ Read All 4 Slots</span>.</li>
+    <li>To save a received picture, click <span class="ui">💾 Save PNG</span> under it. Received modes: Robot 36, Martin M1, Scottie S1, PD90 and PD120.</li>
+    <li>To change the picture you send, click <span class="ui">🖼 Choose PNG / JPEG…</span>. RustPlug crops it to 320 × 256 from the centre and shows a preview.</li>
+    <li>Click <span class="ui">⬆ Write Staged Picture to Slot 0</span>. The upload is checked after writing. This needs the USB cable.</li>
+  </ol>
+</section>
+
+<!-- ───────────────────────── 10 ───────────────────────── -->
+<section class="chapter" id="firmware">
+  <div class="num">Chapter 10</div>
+  <h2>Firmware</h2>
+  <p class="intro"><span class="ui">Firmware Studio</span> installs, updates and removes Ferrite. Ferrite 0.9.10 is built into RustPlug, so you don't need to download firmware files.</p>
+  <div class="warn"><p><strong>Before you flash:</strong> use the USB programming cable, charge the battery above 50%, and don't unplug anything while it writes. The radio's calibration is never written.</p></div>
+
+  <h3 id="update">Update Ferrite<a class="anchor" href="#update">#</a></h3>
+  <p class="why"><b>Why</b> Move a radio that already runs Ferrite to the version built into RustPlug.</p>
+  <figure><img src="../img/firmware.png" alt="Firmware Update with the built-in Ferrite 0.9.10 loaded: version, flavour tx, build b5fd2a7, layout v3 and five SPI parts, and the Flash Firmware Update Now button." width="1384" height="515" loading="lazy"></figure>
+  <ol>
+    <li>Open <span class="ui">Firmware Studio</span> → <span class="ui">Update Firmware</span>.</li>
+    <li>Pick the cable's port under <span class="ui">USB Programming Cable</span> (<span class="ui">↻ Refresh Ports</span> if it's missing).</li>
+    <li>Click <span class="ui">Use built-in Ferrite 0.9.10</span>. RustPlug checks the file and lists its parts: the main firmware and the five data parts (fonts, logo, terminal font, dictionary, airlines).</li>
+    <li>Put the radio in bootloader mode (hold the key the radio's manual gives for firmware update while turning it on).</li>
+    <li>Click <span class="ui">⚡ Flash Firmware Update Now</span> and wait for it to finish.</li>
+  </ol>
+  <ul>
+    <li>To flash a different version, use <span class="ui">📂 Choose .ffw or .btf…</span> instead.</li>
+    <li>The built-in firmware is built from Ferrite's published source and is not signed by Ferrite, so loading it turns on <span class="ui">Developer: Allow unsigned local builds</span> for you.</li>
+    <li>If the battery is under 50%, RustPlug stops you. Tick <span class="ui">Go on with the battery under 50%</span> only if the radio is on a charger.</li>
+    <li>If a radio updated from an older Ferrite still has the old storage layout, <span class="ui">Finish the update (Migrate Layout 2 → 3)</span> completes it.</li>
+  </ul>
+
+  <h3 id="install">First-time install<a class="anchor" href="#install">#</a></h3>
+  <p class="why"><b>Why</b> Put Ferrite on a radio that still has the stock Radtel firmware, keeping a full backup of the radio first.</p>
+  <ol>
+    <li><strong>Step 1, back up.</strong> Click <span class="ui">Use built-in reader (Ferrite 0.9.10)</span>, put the radio in bootloader mode, and click <span class="ui">1. Back Up Radio SPI Flash Now</span>. A small read-only program copies the whole flash chip; it changes nothing.</li>
+    <li><strong>Step 2, save.</strong> RustPlug checks the backup (calibration and region are verified) and asks you to save it as a <code>.bin</code> file. Keep this file: it's the only way back to your radio's exact factory state. You can't go on until it's saved.</li>
+    <li><strong>Step 3, install.</strong> Click <span class="ui">Use built-in Ferrite 0.9.10</span> (or <span class="ui">📂 Choose .ffw…</span>), then <span class="ui">3. Install Ferrite onto Radio</span>.</li>
+  </ol>
+  <p>The backup also captures the radio's HF SSB patch, so SSB keeps working after the install.</p>
+
+  <h3 id="stock">Back to stock<a class="anchor" href="#stock">#</a></h3>
+  <p class="why"><b>Why</b> Return the radio to Radtel's firmware and its original flash contents.</p>
+  <ol>
+    <li>You need the <code>.bin</code> backup from the first-time install and a stock Radtel firmware <code>.BTF</code> file.</li>
+    <li>Click <span class="ui">📂 1. Choose Saved Whole-Chip Backup (.bin)…</span>, then <span class="ui">📂 2. Choose Stock Firmware (.BTF)…</span>.</li>
+    <li>Click <span class="ui">Restore Radio to Stock Firmware</span>. RustPlug checks each area as it writes it and never writes calibration.</li>
+  </ol>
+  <p>If Ferrite isn't running on the radio any more, first flash the restorer with the bootloader: <span class="ui">💾 Save built-in ferrite-restorer.btf…</span> saves it for you.</p>
+
+  <h3 id="ssb">HF SSB patch<a class="anchor" href="#ssb">#</a></h3>
+  <p class="why"><b>Why</b> The radio's HF receiver needs a patch from Silicon Labs for SSB and CW. It comes from the stock firmware, not from Ferrite.</p>
+  <ol>
+    <li>Click <span class="ui">📂 Pick Stock .BTF for SSB Patch…</span> and choose a stock Radtel firmware file.</li>
+    <li>Either let RustPlug add the patch to the update you're about to flash, or click <span class="ui">⬆ Send SSB Patch Live to Connected Radio</span> to send it to a radio already running Ferrite.</li>
+  </ol>
+
+  <h3 id="build">Build firmware<a class="anchor" href="#build">#</a></h3>
+  <p class="why"><b>Why</b> For developers: build Ferrite from source and package it for flashing.</p>
+  <ul>
+    <li>The <span class="ui">Build &amp; Package Firmware</span> tab builds any flavour (<code>tx</code>, <code>rx</code>, <code>tx-bench</code>, <code>bringup</code>, reader, restorer) from a Ferrite source folder, makes the five data parts and packs a self-checked <code>.ffw</code>.</li>
+    <li>The same is available on the command line as <code>rustplug-fw</code>; see the <a href="https://github.com/joravar/rustplug#readme">README</a>.</li>
+    <li>Building needs the Rust toolchain that Ferrite names in its source.</li>
+  </ul>
+</section>
+
+<!-- ───────────────────────── 11 ───────────────────────── -->
+<section class="chapter" id="simulator">
+  <div class="num">Chapter 11</div>
+  <h2>Hardware Simulator</h2>
+  <p class="intro">The real Ferrite firmware, running inside RustPlug with a pretend radio around it. Learn the menus, test a codeplug, or try RustPlug without a radio.</p>
+  <figure><img src="../img/simulator.png" alt="The simulator's radio screen and keypad, with buttons for events like an incoming APRS message, a weather alert, GPS fix and battery changes." width="1114" height="662" loading="lazy"></figure>
+  <ol>
+    <li>Open <span class="ui">Hardware Simulator</span>. The radio starts at once.</li>
+    <li>Set your <span class="ui">Callsign</span> and click <span class="ui">Set</span> (or press <kbd>Enter</kbd>). The radio's region follows the callsign's prefix. RustPlug remembers it.</li>
+    <li>Click <span class="ui">Connect Studio to This Simulator</span> to use every other page with it, just like a real radio.</li>
+  </ol>
+  <ul>
+    <li>Press keys with the mouse or keyboard as in <a href="#keys">Live View</a>. <kbd>Space</kbd> is PTT A here: the simulator can't reach the air.</li>
+    <li>The <em>Hardware &amp; RF World Events</em> buttons make things happen: an incoming APRS message, a weather alert, a GPS fix, Bluetooth on and off, battery levels, FM broadcast with RDS, a crossband screen, a speaker-mic plug and more. Each has a keyboard shortcut shown on the button.</li>
+    <li><span class="ui">1×</span>/<span class="ui">2×</span> sets the screen size; <span class="ui">Save PNG</span> saves the screen.</li>
+  </ul>
+</section>
+
+<!-- ───────────────────────── 12 ───────────────────────── -->
+<section class="chapter" id="bridges">
+  <div class="num">Chapter 12</div>
+  <h2>Bridges</h2>
+  <p class="intro">Let other programs on the computer use the radio through RustPlug. Desktop builds only.</p>
+  <figure><img src="../img/bridges.png" alt="Bridges page with the Hamlib rigctld server and the KISS TNC over TCP, both stopped." width="1147" height="412" loading="lazy"></figure>
+
+  <h3 id="rigctld">Hamlib rigctld<a class="anchor" href="#rigctld">#</a></h3>
+  <p class="why"><b>Why</b> Gpredict can correct Doppler on satellite passes; WSJT-X, fldigi, CQRLOG and loggers can read and set the frequency.</p>
+  <ol>
+    <li>Connect the radio, open <span class="ui">Bridges</span> and click <span class="ui">Start rigctld</span> (default address <code>127.0.0.1:4532</code>).</li>
+    <li>In the other program choose the rig <em>Hamlib NET rigctl</em> (model 2) at that address.</li>
+  </ol>
+  <ul>
+    <li>VFO A, B and C are the radio's slots A, B and C; the current VFO is the active slot.</li>
+    <li>Modes are FM, narrow FM (FMN) and AM. In programs that want SSB or data modes, set mode control to <em>None</em>.</li>
+    <li>Transmit is off by default. Tick <span class="ui">Allow rigctld programs to transmit (remote PTT)</span> to let them key the radio. RustPlug unkeys if the program goes quiet or disconnects.</li>
+  </ul>
+
+  <h3 id="kiss">KISS TNC over TCP<a class="anchor" href="#kiss">#</a></h3>
+  <p class="why"><b>Why</b> APRS and packet programs (Xastir, YAAC, APRSIS32, PinPoint, Direwolf's <code>kissutil</code>) can send and receive through the radio's APRS modem.</p>
+  <ol>
+    <li>On the radio set <code>MENU 0 5 8</code> (KISS port) to <em>Cable</em>. The cable now carries only KISS, so close RustPlug's own cable connection; you can stay connected over Bluetooth.</li>
+    <li>On <span class="ui">Bridges</span> pick the <span class="ui">Cable port</span> and click <span class="ui">Start KISS bridge</span> (default <code>127.0.0.1:8001</code>).</li>
+    <li>Point the program's KISS-over-TCP interface at that address.</li>
+  </ol>
+  <div class="note"><p>Direwolf itself already uses port 8001. If it runs on the same computer, pick another port. Frames sent to the bridge go out over the air on the radio's APRS slot (C).</p></div>
+</section>
+
+<!-- ───────────────────────── 13 ───────────────────────── -->
+<section class="chapter" id="tools">
+  <div class="num">Chapter 13</div>
+  <h2>Linter, packs and logs</h2>
+  <p class="intro">Tools to check a codeplug, share parts of it, and see what the radio has been doing.</p>
+
+  <h3 id="linter">Codeplug Linter<a class="anchor" href="#linter">#</a></h3>
+  <p class="why"><b>Why</b> Catch channels that break your region's band plan or the radio's rules before you write them.</p>
+  <ul>
+    <li>Pick your ITU region (1 Europe/Africa, 2 Americas, 3 Asia-Pacific). It follows the radio's region when one is connected.</li>
+    <li>Problems are <em>errors</em>, <em>warnings</em> or <em>info</em>; tick to show or hide each, or filter by code. For example <code>TX_RX_ONLY_SVC</code> means transmit is on for a receive-only service like airband or NOAA weather, and <code>EMPTY_ZONE</code> means a zone has no channels.</li>
+    <li>Click a problem to jump to the channel. <span class="ui">Fix All Safe</span> applies every fix that can't change what you meant, such as turning TX off on receive-only channels.</li>
+  </ul>
+
+  <h3 id="packs">Codeplugs &amp; Packs<a class="anchor" href="#packs">#</a></h3>
+  <ul>
+    <li><strong>Diff &amp; Selective Merge:</strong> <span class="ui">Load Incoming .ferrite…</span> compares another codeplug with yours. For each difference choose <span class="ui">Keep</span>, <span class="ui">Take</span> or <span class="ui">Append</span>, or use <span class="ui">Append All New to Free Slots</span>, <span class="ui">Take All Modified</span> or <span class="ui">Keep All Current</span>.</li>
+    <li><strong>Zone Packs:</strong> save a zone and its channels as a reusable pack (<span class="ui">Save to Pack Library</span>), share it as a <code>.json</code> file (<span class="ui">Export .json</span>), and add a pack to any codeplug (<span class="ui">Install into Codeplug</span>).</li>
+  </ul>
+
+  <h3 id="log">Event Log and Terminal<a class="anchor" href="#log">#</a></h3>
+  <ul>
+    <li><strong>Event Log:</strong> <span class="ui">↻ Read Log</span> fetches the radio's logs. Filter by source; <span class="ui">Export CSV…</span> saves them.</li>
+    <li><strong>Terminal:</strong> type Ferrite's text commands and see the replies. <span class="ui">Save Log…</span> keeps the session.</li>
+  </ul>
+</section>
+
+<!-- ───────────────────────── 14 ───────────────────────── -->
+<section class="chapter" id="trouble">
+  <div class="num">Chapter 14</div>
+  <h2>Problems and known issues</h2>
+  <table>
+    <tr><th>Problem</th><th>What to try</th></tr>
+    <tr><td>No serial port in the list</td><td>Re-plug the cable and click <span class="ui">↻ Refresh Ports</span>. On Windows, install the cable's USB-serial driver. On Linux, add your user to <code>dialout</code> and log in again.</td></tr>
+    <tr><td>Cable connects but the radio doesn't answer</td><td>Check the radio runs Ferrite, the plug is pushed fully home, and <code>MENU 0 5 8</code> isn't set to Cable.</td></tr>
+    <tr><td>Bluetooth finds nothing in the browser</td><td>Use Chrome or Edge on a desktop, on the <code>https</code> site, and turn on the computer's Bluetooth.</td></tr>
+    <tr><td>Flash stops with a battery warning</td><td>Charge the radio, or put it on the charger and tick <span class="ui">Go on with the battery under 50%</span>.</td></tr>
+    <tr><td>A red banner after connecting the Demo radio</td><td>The Demo radio doesn't answer every request (for example the clock and SSTV). It's harmless; close the banner.</td></tr>
+  </table>
+  <h4>Known issues in 0.9.10</h4>
+  <ul>
+    <li>No macOS build yet.</li>
+    <li>The built-in firmware is unsigned (built from source by RustPlug, not signed by Ferrite).</li>
+    <li>Building firmware from inside RustPlug's own source folder fails; build from a separate Ferrite checkout.</li>
+  </ul>
+  <p>Found something else? <a href="https://github.com/joravar/rustplug/issues">Report it on GitHub</a> with what you did, what you expected, and the Event Log or a screenshot.</p>
+</section>
+
+<footer class="foot" style="border:0;padding-top:48px">
+  <p>RustPlug is free for noncommercial use under the PolyForm Noncommercial 1.0.0 license. Required Notice: Copyright 2026 Alex Harvey (https://ferritefw.dev). RustPlug is an independent project and is not affiliated with or endorsed by FerriteFW or Radtel.</p>
+</footer>
+</main>
+</div>
+</body>
+</html>
