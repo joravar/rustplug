@@ -9,6 +9,8 @@ description = "RustPlug: 100% pure-Rust codeplug studio for Radtel RT-950 Pro ru
 [features]
 default = []
 native-ble = ["rustplug-link-io/native-ble"]
+# Release builds: embed Ferrite's update file, the reader and the restorer from RUSTPLUG_FIRMWARE_DIR (src/bundled.rs).
+bundled-firmware = []
 
 [[bin]]
 name = "rustplug"
