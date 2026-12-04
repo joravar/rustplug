@@ -31,8 +31,8 @@ A 100% pure-Rust **Console, Firmware Builder/Packager, and Hardware Simulator** 
 
 ```bash
 # 1. Clone pinned upstream Ferrite crates
-git clone https://github.com/FerriteFW/console.git upstream/console && git -C upstream/console checkout 2b563d74b82698a1101b8b0e8395a1ef3d7e0d4d
-git clone https://github.com/FerriteFW/ferrite.git upstream/ferrite && git -C upstream/ferrite checkout dbc9bf3fec558ae063e39d1d20d9a20b2167efce
+git clone https://github.com/FerriteFW/console.git upstream/console && git -C upstream/console checkout 2ab4af85edd6c66a1c63fcb9849a5f32aa4cad65  # v0.9.10
+git clone https://github.com/FerriteFW/ferrite.git upstream/ferrite && git -C upstream/ferrite checkout b5fd2a7baa71a3cea2b58ac99e045617849b8c73  # v0.9.10
 
 # 2. Run workspace unit tests
 cargo test

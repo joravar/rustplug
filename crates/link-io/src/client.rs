@@ -551,6 +551,19 @@ impl AsyncLink {
         Ok(reader.record)
     }
 
+    /// The radio's battery in percent from `STATE`, or `None` when it doesn't answer (UPD-29, BACKUP-7.5).
+    pub async fn read_battery_pct(&mut self) -> Option<u8> {
+        let ans = self.request(msg::STATE, &[]).await.ok()?;
+        ferrite_console_core::state::parse(&ans.rest).map(|s| s.battery_pct)
+    }
+
+    /// LINK-66: the radio's own place from its `RADIO` record: its GPS fix, else its fixed position (MENU 0 6 9)
+    /// when that is on. `(lat, lon, from_gps)`, or `None` when it has neither.
+    pub async fn read_radio_place(&mut self) -> Result<Option<(f64, f64, bool)>, LinkError> {
+        let r = self.read_record(what::RADIO, 0).await?;
+        Ok(radio_place_from_record(&r))
+    }
+
     /// Read all range presets and their skipped frequencies (LINK-21, LINK-58).
     pub async fn read_presets(&mut self) -> Result<(Vec<PresetView>, Vec<String>), LinkError> {
         let map = self
@@ -751,10 +764,87 @@ fn unpack_single_write(op: &ferrite_console_core::plan::Op) -> Option<(u8, u16, 
     Some((p[0], index, &p[7..]))
 }
 
+/// Console decision 477 (console#127, from ferrite#281: an install at 25% failed part way): below this the owner is
+/// warned and must say to go on before firmware or stock data is written.
+pub const BATTERY_WARN: u8 = 50;
+/// Below this, refused until the radio is charged.
+pub const BATTERY_REFUSE: u8 = 30;
+
+/// The battery check before `what` ("updating", "going back to stock"): `Ok(None)` to go ahead, `Ok(Some(advice))`
+/// to go ahead with advice shown, `Err(why)` to refuse. `pct` is `None` when the radio's battery couldn't be read.
+pub fn battery_check(pct: Option<u8>, what: &str, go_on_below_warn: bool) -> Result<Option<String>, String> {
+    match pct {
+        None => Ok(Some(format!(
+            "Charge the radio to over {BATTERY_WARN}% before {what}: RustPlug can't read its battery."
+        ))),
+        Some(p) if p < BATTERY_REFUSE => Err(format!(
+            "The battery is at {p}%: charge the radio to over {BATTERY_WARN}% before {what}. A radio that goes flat \
+             part way can be left without working firmware."
+        )),
+        Some(p) if p < BATTERY_WARN && !go_on_below_warn => Err(format!(
+            "The battery is at {p}%: charge the radio to over {BATTERY_WARN}% before {what} if you can, or tick \
+             \"Go on with the battery under {BATTERY_WARN}%\" to continue."
+        )),
+        Some(p) if p < BATTERY_WARN => Ok(Some(format!("Going on with the battery at {p}%, as asked."))),
+        Some(_) => Ok(None),
+    }
+}
+
+/// LINK-66 (Console `radioplace.ts`): byte 2 is the GPS-fix flag, bytes 4..12 lat/lon in 1e-7 degrees.
+/// `None` when the record is short, or when there is no fix and no fixed position (both zero).
+pub fn radio_place_from_record(r: &[u8]) -> Option<(f64, f64, bool)> {
+    if r.len() < 12 {
+        return None;
+    }
+    let lat = i32::from_le_bytes([r[4], r[5], r[6], r[7]]) as f64 / 1e7;
+    let lon = i32::from_le_bytes([r[8], r[9], r[10], r[11]]) as f64 / 1e7;
+    let gps = r[2] != 0;
+    if !gps && lat == 0.0 && lon == 0.0 {
+        return None;
+    }
+    if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
+        return None;
+    }
+    Some((lat, lon, gps))
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
     use crate::transport::DemoAsyncTransport;
+
+    #[test]
+    fn battery_guard_thresholds() {
+        assert_eq!(battery_check(Some(80), "updating", false), Ok(None));
+        assert_eq!(battery_check(Some(50), "updating", false), Ok(None));
+        assert!(battery_check(Some(49), "updating", false).is_err(), "warn band needs the owner's go-ahead");
+        assert!(matches!(battery_check(Some(49), "updating", true), Ok(Some(_))));
+        assert!(battery_check(Some(29), "updating", true).is_err(), "refused even when told to go on");
+        assert!(matches!(battery_check(None, "updating", false), Ok(Some(_))), "unread: advice only");
+    }
+
+    #[tokio::test]
+    async fn demo_radio_reports_battery() {
+        let ConnectState::Connected(mut link) =
+            AsyncLink::connect(Box::new(DemoAsyncTransport::new())).await.expect("connect demo")
+        else {
+            panic!("demo radio should not require PIN");
+        };
+        let pct = link.read_battery_pct().await;
+        assert!(pct.is_some_and(|p| p <= 100), "{pct:?}");
+    }
+
+    #[test]
+    fn radio_place_parsing() {
+        let mut r = vec![0u8; 12];
+        assert_eq!(radio_place_from_record(&r), None, "no fix, no fixed position");
+        assert_eq!(radio_place_from_record(&r[..8]), None, "short record");
+        r[4..8].copy_from_slice(&(453_000_000i32).to_le_bytes());
+        r[8..12].copy_from_slice(&(-757_000_000i32).to_le_bytes());
+        assert_eq!(radio_place_from_record(&r), Some((45.3, -75.7, false)));
+        r[2] = 1;
+        assert_eq!(radio_place_from_record(&r), Some((45.3, -75.7, true)));
+    }
 
     #[tokio::test]
     async fn async_demo_connect_read_dry_run_and_safe_write() {

@@ -4,8 +4,11 @@ mod app;
 mod audio_out;
 mod editor;
 mod file_io;
+mod gpx;
+mod history;
 mod theme;
 mod ui;
+mod units;
 mod worker;
 
 use app::RustPlugApp;
