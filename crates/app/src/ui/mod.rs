@@ -1,10 +1,12 @@
 pub mod activity;
 pub mod aprs;
+pub mod bridges;
 pub mod channels;
 pub mod codeplug;
 pub mod decoders;
 pub mod dtmf;
 pub mod firmware;
+pub mod lcd;
 pub mod library;
 pub mod lint;
 pub mod live;

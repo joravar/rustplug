@@ -6,10 +6,17 @@
 //! - 12 kHz µ-law Receive Audio (`Listen`), Volume/Mute, and 16-bit PCM `.wav` Recorder
 //! - High-speed 230,400-baud cable switch, VFO Slot Tuner (A/B/C), and PNG Screenshot export.
 
-use egui::{Color32, CornerRadius, FontId, Frame, Margin, Rect, RichText, Sense, Stroke, Vec2};
+use std::collections::HashMap;
+
+use egui::{
+    Color32, ColorImage, CornerRadius, FontId, Frame, Margin, Pos2, Rect, RichText, Sense, Stroke, TextureHandle,
+    TextureOptions, Vec2,
+};
 use ferrite_console_core::keys::Action;
 use ferrite_console_core::timing::CABLE_BAUD;
-use ferrite_console_core::ui::{Item, Ui as RadioUi};
+use ferrite_console_core::ui::Ui as RadioUi;
+
+use super::lcd;
 
 const CABLE_FAST_BAUD: u32 = 230_400;
 use rustplug_fw_studio::media::{encode_rgba_png, encode_wav_i16_mono};
@@ -73,6 +80,15 @@ pub struct LiveUiState {
     pub recording: bool,
     pub recorded_samples: Vec<i16>,
     player: PcmPlayer,
+
+    // The radio's face: the screen as the firmware draws it (texture rebuilt when the readback changes), keys held
+    // down (when, and whether their long press went), keys lit for a moment after a press, the wheel's remainder.
+    lcd_tex: Option<TextureHandle>,
+    lcd_lines: Vec<String>,
+    lcd_px: Vec<u16>,
+    held: HashMap<&'static str, (f64, bool)>,
+    lit: HashMap<String, (f64, bool)>,
+    wheel_acc: f32,
 }
 
 impl Default for LiveUiState {
@@ -82,7 +98,7 @@ impl Default for LiveUiState {
             show_keypad: true,
             with_items: true,
             long_press_mode: false,
-            scale: 1.75,
+            scale: 1.25,
             tune_slot_idx: 0,
             tune_mhz: "146.520".into(),
             tune_mode: "FM".into(),
@@ -99,6 +115,12 @@ impl Default for LiveUiState {
             recording: false,
             recorded_samples: Vec::new(),
             player: PcmPlayer::start(12_000),
+            lcd_tex: None,
+            lcd_lines: Vec::new(),
+            lcd_px: Vec::new(),
+            held: HashMap::new(),
+            lit: HashMap::new(),
+            wheel_acc: 0.0,
         }
     }
 }
@@ -177,6 +199,11 @@ impl LiveUiState {
                     actions.knob_delta += 1;
                 }
             });
+            // the face's keys light up for PC-keyboard presses too
+            let now = ctx.input(|i| i.time);
+            for (k, how) in &actions.press_keys {
+                self.lit.insert(k.clone(), (now + 0.18, matches!(how, Action::Long)));
+            }
         }
 
         egui::CentralPanel::default()
@@ -203,15 +230,15 @@ impl LiveUiState {
                             actions.refresh_once = true;
                         }
 
-                        ui.checkbox(&mut self.show_keypad, "Show keypad");
+                        ui.checkbox(&mut self.show_keypad, "Radio keys")
+                            .on_hover_text("Show the radio's front keys under the screen, or the screen alone");
 
                         egui::ComboBox::from_id_salt("live_scale_cb")
-                            .selected_text(format!("Scale {:.2}×", self.scale))
+                            .selected_text(format!("Screen {:.2}×", self.scale))
                             .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut self.scale, 1.25, "1.25×");
-                                ui.selectable_value(&mut self.scale, 1.50, "1.50×");
-                                ui.selectable_value(&mut self.scale, 1.75, "1.75×");
-                                ui.selectable_value(&mut self.scale, 2.00, "2.00×");
+                                for k in [1.0_f32, 1.25, 1.5, 1.75, 2.0] {
+                                    ui.selectable_value(&mut self.scale, k, format!("{k:.2}×"));
+                                }
                             });
 
                         if is_cable {
@@ -290,15 +317,14 @@ impl LiveUiState {
                         }
 
                         if ui
-                            .add_enabled(self.screen.is_some(), egui::Button::new("📷 Save PNG"))
+                            .add_enabled(!self.lcd_px.is_empty(), egui::Button::new("📷 Save PNG"))
+                            .on_hover_text("The screen at 480 × 640 (2×), as drawn here")
                             .clicked()
                         {
-                            if let Some(scr) = &self.screen {
-                                let rgba = rasterize_ui_to_rgba(scr);
-                                match encode_rgba_png(&rgba, 480, 640) {
-                                    Ok(png) => actions.save_png = Some(("rt950pro-liveview.png".into(), png)),
-                                    Err(e) => actions.error = Some(e),
-                                }
+                            let rgba = lcd::to_rgba(&self.lcd_px, 2, false);
+                            match encode_rgba_png(&rgba, 480, 640) {
+                                Ok(png) => actions.save_png = Some(("rt950pro-liveview.png".into(), png)),
+                                Err(e) => actions.error = Some(e),
                             }
                         }
                     });
@@ -327,19 +353,17 @@ impl LiveUiState {
 
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     ui.horizontal_top(|ui| {
-                        // Left column: 240x320 scaled LCD Screen
-                        self.render_lcd_panel(ui, p, &mut actions);
+                        // Left: the radio's face, its screen drawn by the firmware's own code, its keys live.
+                        self.render_radio(ui, ctx, p, &mut actions);
 
-                        ui.add_space(16.0);
+                        ui.add_space(20.0);
 
-                        // Middle column: Interactive RT-950 Pro Keypad + Knob + Macro Sequencer
-                        if self.show_keypad {
-                            self.render_keypad_panel(ui, p, &mut actions);
-                            ui.add_space(16.0);
-                        }
-
-                        // Right column: Direct VFO Slot Tuner + Recent Tunes + Raw UI Inspector
-                        self.render_tune_and_state_panel(ui, p, &mut actions);
+                        // Right: Direct VFO Slot Tuner + Recent Tunes, then the key options and macro runner.
+                        ui.vertical(|ui| {
+                            self.render_tune_and_state_panel(ui, p, &mut actions);
+                            ui.add_space(12.0);
+                            self.render_keys_panel(ui, p, &mut actions);
+                        });
                     });
                 });
             });
@@ -347,467 +371,352 @@ impl LiveUiState {
         actions
     }
 
-    fn render_lcd_panel(&self, ui: &mut egui::Ui, p: Palette, actions: &mut LiveUiActions) {
-        let s = self.scale;
-        let lcd_size = Vec2::new(240.0 * s, 320.0 * s);
-
-        Frame::new()
-            .fill(Color32::from_rgb(16, 18, 22))
-            .stroke(Stroke::new(2.0_f32, p.line_strong))
-            .corner_radius(CornerRadius::same(14))
-            .inner_margin(Margin::same(12))
-            .show(ui, |ui| {
-                let (rect, resp) = ui.allocate_exact_size(lcd_size, Sense::click_and_drag());
-                let painter = ui.painter_at(rect);
-
-                // Mouse wheel over the LCD turns the channel/menu knob!
-                if resp.hovered() {
-                    let scroll_y = ui.input(|i| i.smooth_scroll_delta.y);
-                    if scroll_y.abs() >= 12.0 {
-                        actions.knob_delta += if scroll_y > 0.0 { -1 } else { 1 };
-                    }
-                }
-
-                let dark = self
-                    .screen
-                    .as_ref()
-                    .and_then(|u| u.state.get("dark"))
-                    .and_then(|v| v.as_i64())
-                    .unwrap_or(0)
-                    != 0;
-                let bg_col = if dark {
-                    Color32::from_rgb(8, 10, 14)
-                } else {
-                    Color32::from_rgb(14, 17, 23)
-                };
-                painter.rect_filled(rect, 6.0, bg_col);
-
-                let Some(scr) = &self.screen else {
-                    painter.text(
-                        rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        "Waiting for UI frame…",
-                        FontId::proportional(14.0 * s * 0.65),
-                        Color32::from_rgb(150, 160, 175),
-                    );
-                    return;
-                };
-
-                // If LINK-19.5 exact drawn items are present (non-Home screens), paint them directly!
-                if !scr.items.is_empty() {
-                    for item in &scr.items {
-                        match item {
-                            Item::Rect { x, y, w, h, c } => {
-                                let r = Rect::from_min_size(
-                                    rect.min + Vec2::new(*x as f32 * s, *y as f32 * s),
-                                    Vec2::new((*w).max(1) as f32 * s, (*h).max(1) as f32 * s),
-                                );
-                                painter.rect_filled(r, 0.0, rgb565_color(*c));
-                            }
-                            Item::Icon { x, y, w, h, c } => {
-                                let center = rect.min
-                                    + Vec2::new((*x as f32 + *w as f32 * 0.5) * s, (*y as f32 + *h as f32 * 0.5) * s);
-                                let rad = ((*w).min(*h).max(2) as f32 * 0.45) * s;
-                                painter.circle_filled(center, rad, rgb565_color(*c));
-                            }
-                            Item::Text { x, y, w, h, font, fg, bg, s: txt } => {
-                                let r = Rect::from_min_size(
-                                    rect.min + Vec2::new(*x as f32 * s, *y as f32 * s),
-                                    Vec2::new((*w).max(1) as f32 * s, (*h).max(1) as f32 * s),
-                                );
-                                if let Some(bg16) = bg {
-                                    painter.rect_filled(r, 0.0, rgb565_color(*bg16));
-                                }
-                                let px = match font {
-                                    0 => 9.5 * s,
-                                    1 => 11.5 * s,
-                                    2 => 14.5 * s,
-                                    _ => 18.0 * s,
-                                };
-                                painter.text(
-                                    r.left_center(),
-                                    egui::Align2::LEFT_CENTER,
-                                    txt,
-                                    FontId::monospace(px),
-                                    rgb565_color(*fg),
-                                );
-                            }
-                        }
-                    }
-                    return;
-                }
-
-                // Structured Renderer (Home 3-slot cards + Menu/List fallback + Popups + Hints)
-                // 1. Status bar (y: 0..22)
-                let bar_rect = Rect::from_min_size(rect.min, Vec2::new(240.0 * s, 22.0 * s));
-                painter.rect_filled(bar_rect, 4.0, Color32::from_rgb(24, 29, 38));
-                let title = scr
-                    .screen
-                    .as_ref()
-                    .map(|sc| {
-                        if !sc.title.is_empty() {
-                            sc.title.as_str()
-                        } else {
-                            sc.name.as_str()
-                        }
-                    })
-                    .unwrap_or("RT-950 Pro");
-                let clock = scr
-                    .bar
-                    .get("clock")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                let call = scr
-                    .bar
-                    .get("call")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                let batt = scr
-                    .bar
-                    .get("battery")
-                    .and_then(|v| v.as_i64())
-                    .map(|b| format!("{b}%"))
-                    .unwrap_or_default();
-                let mut bar_left = if !call.is_empty() {
-                    call.to_string()
-                } else {
-                    title.to_string()
-                };
-                if scr.bar.get("lock").and_then(|v| v.as_i64()).unwrap_or(0) != 0 {
-                    bar_left.push_str(" 🔒");
-                }
-                if scr.bar.get("dry").and_then(|v| v.as_i64()).unwrap_or(0) != 0 {
-                    bar_left.push_str(" DRY");
-                }
-                painter.text(
-                    bar_rect.left_center() + Vec2::new(6.0 * s, 0.0),
-                    egui::Align2::LEFT_CENTER,
-                    bar_left,
-                    FontId::monospace(10.5 * s),
-                    Color32::from_rgb(230, 175, 75),
-                );
-                painter.text(
-                    bar_rect.right_center() - Vec2::new(6.0 * s, 0.0),
-                    egui::Align2::RIGHT_CENTER,
-                    format!("{clock}  {batt}").trim(),
-                    FontId::monospace(10.0 * s),
-                    Color32::from_rgb(190, 200, 214),
-                );
-
-                // 2. Body: Home Cards (`scr.cards`) or Rows (`scr.rows`)
-                let active_slot = scr
-                    .state
-                    .get("active")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("A");
-
-                if !scr.cards.is_empty() {
-                    let card_h = 86.0 * s;
-                    for (idx, card) in scr.cards.iter().take(3).enumerate() {
-                        let y0 = (26.0 + idx as f32 * 90.0) * s;
-                        let crect = Rect::from_min_size(
-                            rect.min + Vec2::new(6.0 * s, y0),
-                            Vec2::new(228.0 * s, card_h),
-                        );
-                        let slot_lbl = card
-                            .get("slot")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or(["A", "B", "C"][idx]);
-                        let is_act = slot_lbl == active_slot;
-                        let fill = if is_act {
-                            Color32::from_rgb(27, 35, 48)
-                        } else {
-                            Color32::from_rgb(20, 24, 32)
-                        };
-                        let border = if is_act {
-                            Color32::from_rgb(232, 163, 60)
-                        } else {
-                            Color32::from_rgb(48, 56, 70)
-                        };
-                        painter.rect_filled(crect, 6.0 * s, fill);
-                        painter.rect_stroke(crect, 6.0 * s, Stroke::new(if is_act { 2.0 } else { 1.0_f32 }, border), egui::StrokeKind::Inside);
-
-                        let main_txt = card
-                            .get("name")
-                            .and_then(|v| v.as_str())
-                            .filter(|s| !s.is_empty())
-                            .or_else(|| card.get("freq").and_then(|v| v.as_str()))
-                            .or_else(|| card.get("rx").and_then(|v| v.as_str()))
-                            .unwrap_or("—");
-                        let sub_freq = card
-                            .get("freq")
-                            .or_else(|| card.get("rx"))
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
-                        let mode_txt = card.get("mode").and_then(|v| v.as_str()).unwrap_or("");
-                        let pwr_txt = card.get("power").and_then(|v| v.as_str()).unwrap_or("");
-                        let zone_txt = card.get("zone").and_then(|v| v.as_str()).unwrap_or("");
-
-                        painter.text(
-                            crect.left_top() + Vec2::new(8.0 * s, 6.0 * s),
-                            egui::Align2::LEFT_TOP,
-                            format!("[{slot_lbl}]  {zone_txt}"),
-                            FontId::monospace(10.0 * s),
-                            if is_act {
-                                Color32::from_rgb(232, 163, 60)
-                            } else {
-                                Color32::from_rgb(145, 155, 172)
-                            },
-                        );
-                        painter.text(
-                            crect.right_top() + Vec2::new(-8.0 * s, 6.0 * s),
-                            egui::Align2::RIGHT_TOP,
-                            format!("{mode_txt} {pwr_txt}").trim(),
-                            FontId::monospace(10.0 * s),
-                            Color32::from_rgb(130, 195, 235),
-                        );
-
-                        painter.text(
-                            crect.left_top() + Vec2::new(8.0 * s, 26.0 * s),
-                            egui::Align2::LEFT_TOP,
-                            main_txt,
-                            FontId::monospace(16.5 * s),
-                            Color32::WHITE,
-                        );
-                        if !sub_freq.is_empty() && sub_freq != main_txt {
-                            painter.text(
-                                crect.left_top() + Vec2::new(8.0 * s, 49.0 * s),
-                                egui::Align2::LEFT_TOP,
-                                format!("{sub_freq} MHz"),
-                                FontId::monospace(11.0 * s),
-                                Color32::from_rgb(175, 185, 200),
-                            );
-                        }
-
-                        // S-meter bar
-                        let s_level = card
-                            .get("s")
-                            .and_then(|v| v.as_i64())
-                            .unwrap_or(0)
-                            .clamp(0, 12) as f32;
-                        let meter_bg = Rect::from_min_size(
-                            crect.left_bottom() + Vec2::new(8.0 * s, -12.0 * s),
-                            Vec2::new(212.0 * s, 5.0 * s),
-                        );
-                        painter.rect_filled(meter_bg, 2.0, Color32::from_rgb(35, 41, 52));
-                        if s_level > 0.0 {
-                            let fill_w = (s_level / 12.0) * 212.0 * s;
-                            let m_rect = Rect::from_min_size(meter_bg.min, Vec2::new(fill_w, 5.0 * s));
-                            painter.rect_filled(m_rect, 2.0, Color32::from_rgb(72, 209, 120));
-                        }
-                    }
-                } else if !scr.rows.is_empty() {
-                    let start = scr.sel.unwrap_or(0).saturating_sub(5);
-                    for (vis_i, row) in scr.rows.iter().skip(start).take(10).enumerate() {
-                        let y0 = (26.0 + vis_i as f32 * 26.5) * s;
-                        let rrect = Rect::from_min_size(
-                            rect.min + Vec2::new(4.0 * s, y0),
-                            Vec2::new(232.0 * s, 24.5 * s),
-                        );
-                        if row.sel {
-                            painter.rect_filled(rrect, 4.0 * s, Color32::from_rgb(48, 62, 86));
-                        }
-                        let prefix = row
-                            .num
-                            .filter(|&n| n > 0)
-                            .map(|n| format!("{n}. "))
-                            .unwrap_or_default();
-                        painter.text(
-                            rrect.left_center() + Vec2::new(6.0 * s, 0.0),
-                            egui::Align2::LEFT_CENTER,
-                            format!("{prefix}{}", row.name),
-                            FontId::proportional(11.5 * s),
-                            if row.grey {
-                                Color32::from_rgb(120, 128, 140)
-                            } else {
-                                Color32::WHITE
-                            },
-                        );
-                        if !row.value.is_empty() {
-                            painter.text(
-                                rrect.right_center() - Vec2::new(6.0 * s, 0.0),
-                                egui::Align2::RIGHT_CENTER,
-                                &row.value,
-                                FontId::monospace(10.5 * s),
-                                Color32::from_rgb(232, 175, 78),
-                            );
-                        }
-                    }
-                } else {
-                    for (i, line) in scr.other.iter().take(11).enumerate() {
-                        let y0 = (30.0 + i as f32 * 22.0) * s;
-                        painter.text(
-                            rect.min + Vec2::new(8.0 * s, y0),
-                            egui::Align2::LEFT_TOP,
-                            format!("{} {}", line.kind, line.args.join(" ")),
-                            FontId::monospace(10.5 * s),
-                            Color32::from_rgb(210, 218, 230),
-                        );
-                    }
-                }
-
-                // 3. Popup / Toast overlay
-                if let Some(note) = scr.popup.as_ref().or(scr.toast.as_ref()) {
-                    let pop = Rect::from_center_size(rect.center(), Vec2::new(212.0 * s, 84.0 * s));
-                    painter.rect_filled(pop, 8.0 * s, Color32::from_rgb(32, 38, 50));
-                    painter.rect_stroke(pop, 8.0 * s, Stroke::new(1.5_f32, Color32::from_rgb(232, 163, 60)), egui::StrokeKind::Inside);
-                    painter.text(
-                        pop.center_top() + Vec2::new(0.0, 12.0 * s),
-                        egui::Align2::CENTER_TOP,
-                        &note.head,
-                        FontId::proportional(12.5 * s),
-                        Color32::from_rgb(245, 190, 90),
-                    );
-                    painter.text(
-                        pop.center() + Vec2::new(0.0, 10.0 * s),
-                        egui::Align2::CENTER_CENTER,
-                        &note.body,
-                        FontId::proportional(11.0 * s),
-                        Color32::WHITE,
-                    );
-                }
-
-                // 4. Bottom Hints bar (y: 298..320)
-                if !scr.hints.is_empty() {
-                    let hrect = Rect::from_min_size(
-                        rect.min + Vec2::new(0.0, 298.0 * s),
-                        Vec2::new(240.0 * s, 22.0 * s),
-                    );
-                    painter.rect_filled(hrect, 3.0, Color32::from_rgb(22, 26, 35));
-                    let joined = scr
-                        .hints
-                        .iter()
-                        .map(|(k, v)| format!("{k}:{v}"))
-                        .collect::<Vec<_>>()
-                        .join("  ");
-                    painter.text(
-                        hrect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        joined,
-                        FontId::monospace(9.5 * s),
-                        Color32::from_rgb(175, 188, 206),
-                    );
-                }
-            });
+    /// The screen's texture, redrawn only when the readback's lines change.
+    fn lcd_texture(&mut self, ctx: &egui::Context) -> Option<TextureHandle> {
+        let scr = self.screen.as_ref()?;
+        if self.lcd_tex.is_none() || scr.lines != self.lcd_lines {
+            self.lcd_px = lcd::render(scr);
+            self.lcd_lines = scr.lines.clone();
+            // 3x, sampled down smoothly: sharp at every screen scale from 1x to 2x
+            let rgba = lcd::to_rgba(&self.lcd_px, 3, false);
+            let img = ColorImage::from_rgba_unmultiplied([720, 960], &rgba);
+            match &mut self.lcd_tex {
+                Some(t) => t.set(img, TextureOptions::LINEAR),
+                None => self.lcd_tex = Some(ctx.load_texture("rt950pro_live_lcd", img, TextureOptions::LINEAR)),
+            }
+        }
+        self.lcd_tex.clone()
     }
 
-    fn render_keypad_panel(&mut self, ui: &mut egui::Ui, p: Palette, actions: &mut LiveUiActions) {
+    /// The RT-950 Pro's front, after ferrite's simulator face and Console's RadioFace: the volume and channel knobs,
+    /// the LED and the antenna on top; PTT A, PTT B (drawn, never pressed: remote keys never transmit), SIDE1 and
+    /// SIDE2 on the left edge; the screen in its bezel; OK/MENU, A·B·C, the D-pad, BACK, V/M and the 3 x 4 keypad.
+    fn render_radio(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: Palette, actions: &mut LiveUiActions) {
+        const SIDE_W: f32 = 58.0;
+        const TOP_H: f32 = 40.0;
+        const PAD_X: f32 = 24.0;
+        const PAD_TOP: f32 = 22.0;
+        const PAD_BOT: f32 = 26.0;
+        const GAP: f32 = 18.0;
+        const FKEYS_H: f32 = 98.0;
+        const DIGITS_H: f32 = 4.0 * 40.0 + 3.0 * 9.0;
+
+        let k = self.scale;
+        let screen = Vec2::new(240.0 * k, 320.0 * k);
+        let bezel = screen + Vec2::splat(18.0);
+        let keys = self.show_keypad;
+        let body_h = PAD_TOP + bezel.y + if keys { GAP + FKEYS_H + GAP + DIGITS_H } else { 0.0 } + PAD_BOT;
+        let body_w = bezel.x + 2.0 * PAD_X;
+        let (all, _) = ui.allocate_exact_size(Vec2::new(SIDE_W + body_w, TOP_H + body_h), Sense::hover());
+        let painter = ui.painter().clone();
+        let now = ui.input(|i| i.time);
+
+        let body = Rect::from_min_size(all.min + Vec2::new(SIDE_W, TOP_H), Vec2::new(body_w, body_h));
+        let key_fill = Color32::from_rgb(50, 55, 62);
+        let key_edge = Color32::from_rgb(74, 80, 90);
+        let ridge = Color32::from_rgb(30, 33, 38);
+
+        // The radio's state for the LED: red while transmitting, green while a slot receives.
+        let (tx, rx) = self.screen.as_ref().map_or((false, false), |s| {
+            let st = |c: &serde_json::Map<String, serde_json::Value>| c.get("state").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            (s.cards.iter().any(|c| st(c) == "TX"), s.cards.iter().any(|c| st(c).starts_with("RX")))
+        });
+
+        // --- Top: volume, channel knob, LED, antenna ---
+        // Proportions from the radio's top; a narrow body (small screen scale) shrinks them together.
+        let f = (body_w / 470.0).min(1.0);
+        let vol = Rect::from_min_size(Pos2::new(body.min.x + 30.0 * f, body.min.y - 26.0), Vec2::new(84.0 * f, 26.0));
+        let knob = Rect::from_min_size(Pos2::new(vol.max.x + 14.0 * f, body.min.y - 34.0), Vec2::new(120.0 * f, 34.0));
+        let antenna =
+            Rect::from_min_size(Pos2::new(body.max.x - 34.0 * f - 64.0 * f, all.min.y), Vec2::new(64.0 * f, TOP_H));
+        let led = Rect::from_center_size(
+            Pos2::new((knob.max.x + antenna.min.x) / 2.0, body.min.y - 6.5),
+            Vec2::new(34.0 * f, 13.0),
+        );
+        let ridged = |r: Rect, alpha: u8| {
+            let top = CornerRadius { nw: 7, ne: 7, sw: 0, se: 0 };
+            painter.rect_filled(r, top, key_fill.gamma_multiply(alpha as f32 / 255.0));
+            let mut x = r.min.x + 6.0;
+            while x + 3.0 < r.max.x {
+                painter.rect_filled(Rect::from_min_size(Pos2::new(x, r.min.y + 2.0), Vec2::new(3.0, r.height() - 2.0)), 0.0, ridge);
+                x += 9.0;
+            }
+            painter.rect_stroke(r, top, Stroke::new(1.0_f32, key_edge), egui::StrokeKind::Inside);
+        };
+        ridged(vol, 180);
+        let knob_resp = ui
+            .interact(knob, ui.id().with("live_knob"), Sense::click())
+            .on_hover_text("Channel knob: click the left half (−1) or the right half (+1), or scroll over the radio");
+        ridged(knob, 255);
+        if knob_resp.hovered() {
+            painter.rect_stroke(knob, CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 }, Stroke::new(1.5_f32, p.blue), egui::StrokeKind::Inside);
+        }
+        for (x, t) in [(knob.min.x + 10.0, "‹"), (knob.max.x - 10.0, "›")] {
+            painter.text(Pos2::new(x, knob.center().y + 1.0), egui::Align2::CENTER_CENTER, t, FontId::proportional(18.0), Color32::from_rgb(225, 229, 235));
+        }
+        if knob_resp.clicked() {
+            let left = knob_resp.interact_pointer_pos().is_some_and(|pos| pos.x < knob.center().x);
+            actions.knob_delta += if left { -1 } else { 1 };
+        }
+        let led_c = if tx {
+            Color32::from_rgb(235, 60, 60)
+        } else if rx {
+            Color32::from_rgb(90, 225, 120)
+        } else {
+            Color32::from_rgb(217, 222, 228)
+        };
+        painter.rect_filled(led, CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, led_c);
+        if tx || rx {
+            painter.rect_filled(led.expand(3.0), 6.0, led_c.gamma_multiply(0.18));
+        }
+        painter.rect_filled(antenna, CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 }, Color32::from_rgb(21, 23, 26));
+
+        // --- Body ---
+        painter.add(
+            egui::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(90) }.as_shape(body, 26),
+        );
+        painter.rect_filled(body, 26.0, Color32::from_rgb(36, 39, 45));
+        painter.rect_stroke(body, 26.0, Stroke::new(1.0_f32, Color32::from_rgb(62, 67, 76)), egui::StrokeKind::Inside);
+        // a faint sheen across the top of the moulding
+        painter.rect_filled(
+            Rect::from_min_size(body.min + Vec2::new(20.0, 2.0), Vec2::new(body_w - 40.0, 1.5)),
+            1.0,
+            Color32::from_white_alpha(14),
+        );
+
+        // --- Screen in its bezel ---
+        let bz = Rect::from_min_size(body.min + Vec2::new(PAD_X, PAD_TOP), bezel);
+        painter.rect_filled(bz, 10.0, Color32::from_rgb(8, 9, 11));
+        let lcd_rect = Rect::from_min_size(bz.min + Vec2::splat(9.0), screen);
+        let asleep = self
+            .screen
+            .as_ref()
+            .and_then(|u| u.state.get("dark"))
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0)
+            != 0;
+        match self.lcd_texture(ctx) {
+            Some(tex) => {
+                let tint = if asleep { Color32::from_gray(48) } else { Color32::WHITE };
+                painter.image(tex.id(), lcd_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tint);
+            }
+            None => {
+                painter.rect_filled(lcd_rect, 0.0, Color32::BLACK);
+                painter.text(lcd_rect.center(), egui::Align2::CENTER_CENTER, "Waiting for the radio's screen…", FontId::proportional(13.0), Color32::from_gray(140));
+            }
+        }
+        if asleep {
+            painter
+                .text(bz.max - Vec2::new(6.0, 4.0), egui::Align2::RIGHT_BOTTOM, "☾", FontId::proportional(11.0), Color32::from_gray(140));
+        }
+        let lcd_resp = ui.interact(lcd_rect, ui.id().with("live_lcd"), Sense::hover());
+        if asleep {
+            lcd_resp.on_hover_text("The radio's screen is dark. A key from here wakes it and acts at once.");
+        }
+
+        // Scrolling over the radio turns the channel knob (and doesn't scroll the page).
+        if ui.rect_contains_pointer(all) {
+            let dy = ui.input(|i| i.smooth_scroll_delta.y);
+            if dy != 0.0 {
+                ui.ctx().input_mut(|i| i.smooth_scroll_delta = Vec2::ZERO);
+                self.wheel_acc += dy;
+                let steps = (self.wheel_acc / 40.0).trunc();
+                if steps != 0.0 {
+                    self.wheel_acc -= steps * 40.0;
+                    actions.knob_delta -= steps as i32; // wheel up = clockwise
+                }
+            }
+        }
+
+        // --- Side keys: PTT A, PTT B (never from here), SIDE1, SIDE2 ---
+        let side = CornerRadius { nw: 8, sw: 8, ne: 0, se: 0 };
+        let mut y = body.min.y + 90.0;
+        for name in ["PTT A", "PTT B"] {
+            let r = Rect::from_min_size(Pos2::new(all.min.x, y), Vec2::new(SIDE_W, 56.0));
+            painter.rect_filled(r, side, Color32::from_rgb(21, 23, 26));
+            painter.text(r.center(), egui::Align2::CENTER_CENTER, name, FontId::proportional(11.0), Color32::from_rgb(74, 80, 89));
+            ui.interact(r, ui.id().with(name), Sense::hover())
+                .on_hover_text("PTT is never pressed from RustPlug's Live View: remote keys never transmit (LINK-19).");
+            y += 66.0;
+        }
+        let default_how = if self.long_press_mode { Action::Long } else { Action::Short };
+        for (code, label, small) in [("SIDE1", "SIDE1", "PF1"), ("SIDE2", "SIDE2", "PF2")] {
+            let r = Rect::from_min_size(Pos2::new(all.min.x, y), Vec2::new(SIDE_W, 58.0));
+            self.face_key(ui, &painter, r, side, code, label, Some(small), 10.0, default_how, now, p, actions);
+            y += 68.0;
+        }
+
+        if keys {
+            let inner = Rect::from_min_size(Pos2::new(bz.min.x, bz.max.y + GAP), Vec2::new(bezel.x, FKEYS_H));
+            let r8 = CornerRadius::same(8);
+            let cw = (inner.width() - 138.0 - 24.0) / 2.0;
+            let col = |x: f32, i: f32| Rect::from_min_size(Pos2::new(x, inner.min.y + 5.0 + i * 48.0), Vec2::new(cw, 40.0));
+            self.face_key(ui, &painter, col(inner.min.x, 0.0), r8, "MENU", "OK", Some("MENU"), 13.0, default_how, now, p, actions);
+            self.face_key(ui, &painter, col(inner.min.x, 1.0), r8, "SLOT", "A·B·C", Some("SLOT"), 13.0, default_how, now, p, actions);
+            let rx_ = inner.max.x - cw;
+            self.face_key(ui, &painter, col(rx_, 0.0), r8, "BACK", "BACK", None, 13.0, default_how, now, p, actions);
+            self.face_key(ui, &painter, col(rx_, 1.0), r8, "VM", "V/M", None, 13.0, default_how, now, p, actions);
+            // D-pad
+            let dx = inner.min.x + cw + 12.0;
+            let pad = Rect::from_min_size(Pos2::new(dx, inner.min.y), Vec2::new(138.0, FKEYS_H));
+            painter.rect_filled(pad, 12.0, Color32::from_rgb(35, 39, 45));
+            painter.rect_stroke(pad, 12.0, Stroke::new(1.0_f32, p.line_strong.gamma_multiply(0.5)), egui::StrokeKind::Inside);
+            let r6 = CornerRadius::same(6);
+            let (x0, y0) = (dx + 4.0, inner.min.y + 4.0);
+            let dkeys = [
+                ("UP", "▲", Rect::from_min_size(Pos2::new(x0, y0), Vec2::new(130.0, 30.0))),
+                ("LEFT", "◀", Rect::from_min_size(Pos2::new(x0, y0 + 32.0), Vec2::new(38.0, 26.0))),
+                ("RIGHT", "▶", Rect::from_min_size(Pos2::new(x0 + 92.0, y0 + 32.0), Vec2::new(38.0, 26.0))),
+                ("DOWN", "▼", Rect::from_min_size(Pos2::new(x0, y0 + 60.0), Vec2::new(130.0, 30.0))),
+            ];
+            for (code, label, r) in dkeys {
+                self.face_key(ui, &painter, r, r6, code, label, None, 12.0, default_how, now, p, actions);
+            }
+            // 3 x 4 keypad
+            let dy0 = inner.max.y + GAP;
+            let kw = (bezel.x - 24.0) / 3.0;
+            let digits = [
+                ("1", "1", "!<"),
+                ("2", "2", "ABC"),
+                ("3", "3", "DEF"),
+                ("4", "4", "GHI"),
+                ("5", "5", "JKL"),
+                ("6", "6", "MNO"),
+                ("7", "7", "PQRS"),
+                ("8", "8", "TUV"),
+                ("9", "9", "WXYZ"),
+                ("*", "*", "SCAN"),
+                ("0", "0", "+"),
+                ("#", "#", "LOCK"),
+            ];
+            for (i, (code, label, small)) in digits.into_iter().enumerate() {
+                let (c, r) = ((i % 3) as f32, (i / 3) as f32);
+                let rect = Rect::from_min_size(Pos2::new(bz.min.x + c * (kw + 12.0), dy0 + r * 49.0), Vec2::new(kw, 40.0));
+                self.face_key(ui, &painter, rect, r8, code, label, Some(small), 16.0, default_how, now, p, actions);
+            }
+        }
+
+        self.lit.retain(|_, (until, _)| *until > now);
+        if !self.held.is_empty() || !self.lit.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(40));
+        }
+    }
+
+    /// One key on the face: drawn, and pressed with the mouse as on the radio: a click is a short press, holding it
+    /// 0.7 s a long press (sent as the time is reached, as the radio acts), a right-click a long press too.
+    #[allow(clippy::too_many_arguments)]
+    fn face_key(
+        &mut self,
+        ui: &egui::Ui,
+        painter: &egui::Painter,
+        rect: Rect,
+        radius: CornerRadius,
+        code: &'static str,
+        label: &str,
+        small: Option<&str>,
+        size: f32,
+        how: Action,
+        now: f64,
+        p: Palette,
+        actions: &mut LiveUiActions,
+    ) {
+        let resp = ui
+            .interact(rect, ui.id().with(("face_key", code)), Sense::click_and_drag())
+            .on_hover_text(format!("{label}: click, or hold 0.7 s for a long press (right-click: long press)"));
+        let primary_down = resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down());
+        if primary_down {
+            let e = self.held.entry(code).or_insert((now, false));
+            if !e.1 && now - e.0 >= 0.7 {
+                e.1 = true;
+                actions.press_keys.push((code.into(), Action::Long));
+                self.lit.insert(code.into(), (now + 0.25, true));
+            }
+        } else if let Some((_, fired)) = self.held.remove(code) {
+            if !fired {
+                let long = matches!(how, Action::Long);
+                actions.press_keys.push((code.into(), how));
+                self.lit.insert(code.into(), (now + 0.15, long));
+            }
+        } else if resp.clicked() {
+            // pressed and released between two frames: never seen held
+            actions.press_keys.push((code.into(), how));
+            self.lit.insert(code.into(), (now + 0.15, matches!(how, Action::Long)));
+        }
+        if resp.secondary_clicked() {
+            actions.press_keys.push((code.into(), Action::Long));
+            self.lit.insert(code.into(), (now + 0.25, true));
+        }
+
+        let held_long = self.held.get(code).is_some_and(|h| h.1);
+        let lit = self.lit.get(code).copied();
+        let (fill, fg, sub) = if held_long || lit.is_some_and(|l| l.1) {
+            (p.amber, Color32::from_rgb(26, 20, 0), Color32::from_rgb(26, 20, 0))
+        } else if primary_down || lit.is_some() {
+            (p.blue, Color32::from_rgb(8, 18, 31), Color32::from_rgb(8, 18, 31))
+        } else {
+            (Color32::from_rgb(50, 55, 62), Color32::from_rgb(228, 232, 238), Color32::from_rgb(154, 163, 174))
+        };
+        let r = if primary_down { rect.translate(Vec2::new(0.0, 1.0)) } else { rect };
+        painter.rect_filled(r, radius, fill);
+        let edge = if resp.hovered() { p.blue } else { Color32::from_rgb(74, 80, 90) };
+        painter.rect_stroke(r, radius, Stroke::new(1.0_f32, edge), egui::StrokeKind::Inside);
+        match small {
+            Some(sm) if r.height() >= 38.0 => {
+                painter.text(r.center() - Vec2::new(0.0, 6.0), egui::Align2::CENTER_CENTER, label, FontId::proportional(size), fg);
+                painter.text(r.center() + Vec2::new(0.0, size * 0.55 + 2.0), egui::Align2::CENTER_CENTER, sm, FontId::proportional(9.0), sub);
+            }
+            _ => {
+                painter.text(r.center(), egui::Align2::CENTER_CENTER, label, FontId::proportional(size), fg);
+            }
+        }
+    }
+
+    /// Key options beside the radio: long presses, the PC keyboard's keys, and the key-sequence macro.
+    fn render_keys_panel(&mut self, ui: &mut egui::Ui, p: Palette, actions: &mut LiveUiActions) {
         Frame::new()
             .fill(p.surface)
             .stroke(Stroke::new(1.0_f32, p.line))
             .corner_radius(CornerRadius::same(10))
             .inner_margin(Margin::same(14))
             .show(ui, |ui| {
-                ui.set_width(256.0);
-                ui.horizontal(|ui| {
-                    ui.strong("Keypad & Knob");
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.checkbox(&mut self.long_press_mode, "Hold (0.7s)")
-                            .on_hover_text("Send Long press instead of Short press (or Right-click any key for Long press!)");
-                    });
-                });
-                ui.add_space(6.0);
-
-                // Rotary Knob controls
-                ui.horizontal(|ui| {
-                    if ui
-                        .add_sized([80.0, 30.0], egui::Button::new("⟲ Knob -"))
-                        .clicked()
-                    {
-                        actions.knob_delta -= 1;
-                    }
-                    ui.label(RichText::new("SCROLL").small().color(p.sub));
-                    if ui
-                        .add_sized([80.0, 30.0], egui::Button::new("Knob + ⟳"))
-                        .clicked()
-                    {
-                        actions.knob_delta += 1;
-                    }
-                });
-
-                ui.add_space(6.0);
-
-                let default_how = if self.long_press_mode {
-                    Action::Long
-                } else {
-                    Action::Short
-                };
-
-                let mut key_btn = |ui: &mut egui::Ui, label: &str, code: &str, w: f32| {
-                    let r = ui
-                        .add_sized([w, 32.0], egui::Button::new(label))
-                        .on_hover_text("Left-click: press · Right-click: long-press (0.7s)");
-                    if r.clicked() {
-                        actions.press_keys.push((code.into(), default_how));
-                    } else if r.secondary_clicked() {
-                        actions.press_keys.push((code.into(), Action::Long));
-                    }
-                };
-
-                // Side keys + Slot / V/M
-                ui.horizontal(|ui| {
-                    key_btn(ui, "PF1 (SIDE1)", "SIDE1", 118.0);
-                    key_btn(ui, "PF2 (SIDE2)", "SIDE2", 118.0);
-                });
+                ui.set_min_width(290.0);
+                ui.set_max_width(360.0);
+                ui.strong("Keys");
                 ui.add_space(4.0);
-
-                // Navigation cluster
-                ui.horizontal(|ui| {
-                    key_btn(ui, "MENU / OK", "MENU", 76.0);
-                    key_btn(ui, "▲ UP", "UP", 76.0);
-                    key_btn(ui, "BACK", "BACK", 76.0);
-                });
-                ui.horizontal(|ui| {
-                    key_btn(ui, "◀ LEFT", "LEFT", 76.0);
-                    key_btn(ui, "▼ DOWN", "DOWN", 76.0);
-                    key_btn(ui, "RIGHT ▶", "RIGHT", 76.0);
-                });
-                ui.horizontal(|ui| {
-                    key_btn(ui, "A/B/C (SLOT)", "SLOT", 118.0);
-                    key_btn(ui, "VFO / MEM", "VM", 118.0);
-                });
-
-                ui.add_space(6.0);
-                ui.separator();
-                ui.add_space(4.0);
-
-                // 3x4 DTMF / Numeric grid
-                for row in [
-                    [("1", "1"), ("2 ABC", "2"), ("3 DEF", "3")],
-                    [("4 GHI", "4"), ("5 JKL", "5"), ("6 MNO", "6")],
-                    [("7 PQRS", "7"), ("8 TUV", "8"), ("9 WXYZ", "9")],
-                    [("* SCAN", "*"), ("0", "0"), ("# LOCK", "#")],
-                ] {
-                    ui.horizontal(|ui| {
-                        for (lbl, code) in row {
-                            key_btn(ui, lbl, code, 76.0);
-                        }
-                    });
-                }
-
-                ui.add_space(8.0);
+                ui.checkbox(&mut self.long_press_mode, "Every click is a long press")
+                    .on_hover_text("Or hold a key 0.7 s, or right-click it");
                 ui.label(
-                    RichText::new("Safety: Remote PTT is disabled in RustPlug; keypad keys never key the transmitter.")
+                    RichText::new(
+                        "PC keys: arrows · Enter = OK/MENU · Esc = BACK · S = A·B·C · V = V/M · Q / W = SIDE1 / SIDE2 · \
+                         0-9 · [ ] or the mouse wheel = knob · Shift = long press",
+                    )
+                    .small()
+                    .color(p.sub),
+                );
+                ui.label(
+                    RichText::new("PTT A and B are never pressed from here: Live View keys don't transmit.")
                         .small()
                         .color(p.sub),
                 );
-
+                ui.add_space(6.0);
                 ui.separator();
-                ui.label(RichText::new("Key Sequence Macro").small().strong());
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.macro_input)
-                        .desired_width(f32::INFINITY)
-                        .hint_text("e.g. MENU 0 5 or EXIT:long"),
-                );
-                if ui.small_button("▶ Run Sequence").clicked() {
-                    for token in self.macro_input.split_whitespace() {
-                        let (k, how) = match token.split_once(':') {
-                            Some((name, h)) => (name, Action::named(h).unwrap_or(Action::Short)),
-                            None => (token, Action::Short),
-                        };
-                        actions.press_keys.push((k.to_string(), how));
+                ui.label(RichText::new("Key sequence macro").small().strong());
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.macro_input)
+                            .desired_width(200.0)
+                            .hint_text("e.g. MENU 0 5 or BACK:long"),
+                    );
+                    if ui.button("▶ Run").clicked() {
+                        for token in self.macro_input.split_whitespace() {
+                            let (k, how) = match token.split_once(':') {
+                                Some((name, h)) => (name, Action::named(h).unwrap_or(Action::Short)),
+                                None => (token, Action::Short),
+                            };
+                            actions.press_keys.push((k.to_string(), how));
+                        }
                     }
-                }
+                });
             });
     }
 
@@ -911,53 +820,4 @@ impl LiveUiState {
                 });
         });
     }
-}
-
-fn rgb565_color(c: u16) -> Color32 {
-    let r = ((c >> 11) & 31) as u8;
-    let g = ((c >> 5) & 63) as u8;
-    let b = (c & 31) as u8;
-    Color32::from_rgb((r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2))
-}
-
-/// Rasterize `RadioUi` at 2× (`480 × 640`) RGBA8 for PNG screenshot export.
-fn rasterize_ui_to_rgba(scr: &RadioUi) -> Vec<u8> {
-    let (w, h) = (480usize, 640usize);
-    let mut px = vec![0u8; w * h * 4];
-    let mut fill_rect = |x0: i32, y0: i32, rw: i32, rh: i32, col: Color32| {
-        let x1 = (x0 + rw).clamp(0, w as i32) as usize;
-        let y1 = (y0 + rh).clamp(0, h as i32) as usize;
-        let xs = x0.clamp(0, w as i32) as usize;
-        let ys = y0.clamp(0, h as i32) as usize;
-        for y in ys..y1 {
-            for x in xs..x1 {
-                let o = (y * w + x) * 4;
-                px[o] = col.r();
-                px[o + 1] = col.g();
-                px[o + 2] = col.b();
-                px[o + 3] = 255;
-            }
-        }
-    };
-    fill_rect(0, 0, w as i32, h as i32, Color32::from_rgb(14, 17, 23));
-    fill_rect(0, 0, w as i32, 44, Color32::from_rgb(24, 29, 38));
-    for item in &scr.items {
-        match *item {
-            Item::Rect { x, y, w: rw, h: rh, c } | Item::Icon { x, y, w: rw, h: rh, c } => {
-                fill_rect(x * 2, y * 2, rw * 2, rh * 2, rgb565_color(c));
-            }
-            Item::Text { x, y, w: rw, h: rh, fg, bg, .. } => {
-                if let Some(bg16) = bg {
-                    fill_rect(x * 2, y * 2, rw * 2, rh * 2, rgb565_color(bg16));
-                }
-                fill_rect(x * 2, y * 2 + rh - 2, rw * 2, 4, rgb565_color(fg));
-            }
-        }
-    }
-    if scr.items.is_empty() {
-        for i in 0..scr.cards.len().min(3) {
-            fill_rect(12, 52 + i as i32 * 180, 456, 170, Color32::from_rgb(24, 30, 42));
-        }
-    }
-    px
 }

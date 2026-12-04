@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RustPlug: console and firmware studio for the RT-950 Pro on Ferrite</title>
+<meta name="description" content="RustPlug is a free desktop and browser console for the Radtel RT-950 Pro running Ferrite firmware: channels, live view, APRS, satellites, firmware updates and a built-in radio simulator.">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%230b5bd3'/%3E%3Cpath d='M7 9h2v6H7zm4-3h2v12h-2zm4 3h2v6h-2z' fill='white'/%3E%3C/svg%3E">
+<script src="site.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <div class="top-in">
+    <a class="brand" href="./"><span class="brand-mark"><svg viewBox="0 0 24 24"><path d="M3 8h4v8H3zm7-5h4v18h-4zm7 5h4v8h-4z"/></svg></span>RUSTPLUG</a>
+    <nav class="nav">
+      <a href="#features">Features</a>
+      <a href="#download">Download</a>
+      <a href="manual/">Manual</a>
+      <a href="app/">Open in browser</a>
+    </nav>
+    <div class="nav-r">
+      <a href="https://github.com/joravar/rustplug">Source</a>
+      <button class="theme-btn" type="button">☾ Dark</button>
+    </div>
+  </div>
+</header>
+
+<main id="main">
+  <div class="wrap">
+    <section class="hero">
+      <div>
+        <h1>Your RT-950 Pro, on your screen.</h1>
+        <p class="lead">RustPlug is a console for the Radtel RT-950 Pro running <a href="https://ferritefw.dev">Ferrite</a> firmware. Edit channels, see and drive the radio's screen, manage APRS and satellites, and install or update Ferrite. It runs on Windows, Linux and in your browser.</p>
+        <div class="btns">
+          <a class="btn primary" href="#download">Download 0.9.10</a>
+          <a class="btn" href="app/">Open in browser</a>
+          <a class="btn" href="manual/">Read the manual</a>
+        </div>
+        <p class="meta">Free for noncommercial use · Ferrite 0.9.10 firmware built in · No account, no install</p>
+      </div>
+      <div class="hero-radio"><img src="img/radio.png" alt="RustPlug's Live View: the RT-950 Pro's screen with three slots (a VHF VFO, a club repeater channel and FM broadcast) inside a drawing of the radio with its keypad." width="436" height="742"></div>
+    </section>
+  </div>
+
+  <section class="section" id="features">
+    <div class="wrap">
+      <h2>What it does</h2>
+      <p class="sub">Everything the radio's menus do, plus the things that are easier with a keyboard, a mouse and a big screen.</p>
+
+      <div class="feature">
+        <div>
+          <h3>Channels and zones, in a table</h3>
+          <p>All 4,000 channels in one fast table. Edit in place, shift repeater offsets with one click, select many and change them together, and undo anything.</p>
+          <p>Import and export CHIRP CSV, or add from the built-in library: US, Canada and international sets, and a <em>Near Me</em> search of repeaters and airports by grid square.</p>
+        </div>
+        <div class="shot"><img src="img/channels.png" alt="The Channels table with names, frequencies, offsets, tones, power and zones, and the channel inspector on the right." loading="lazy" width="1384" height="860"></div>
+      </div>
+
+      <div class="feature">
+        <div>
+          <h3>Live View: the radio, on screen</h3>
+          <p>See the radio's real screen, drawn by the firmware's own code, and press its keys with the mouse or keyboard. The scroll wheel turns the knob; holding a key gives a long press.</p>
+          <p>Over the USB cable you can also listen to the receiver at 12 kHz and record it to a WAV file.</p>
+        </div>
+        <div class="shot"><img src="img/live.png" alt="Live View with the radio face, keypad, and the direct VFO tune panel." loading="lazy" width="870" height="808"></div>
+      </div>
+
+      <div class="feature">
+        <div>
+          <h3>Satellites with pass predictions</h3>
+          <p>Pick up to 32 amateur satellites, see their ground tracks and footprints on a map, and the next 48 hours of passes over your location.</p>
+          <p>One click writes the picks, the radio's clock and your magnetic declination.</p>
+        </div>
+        <div class="shot"><img src="img/satellites.png" alt="Satellites page with the ISS selected, its ground track on a world map, transponders and upcoming passes." loading="lazy" width="1147" height="680"></div>
+      </div>
+
+      <div class="feature">
+        <div>
+          <h3>Install and update Ferrite, offline</h3>
+          <p>Ferrite 0.9.10 is built into the app. Update with one button, or go from stock firmware to Ferrite with a backup-first wizard. You can also go back to stock.</p>
+          <p>Every image is checked before anything is written, and calibration is never touched.</p>
+        </div>
+        <div class="shot"><img src="img/firmware.png" alt="Firmware Studio with the built-in Ferrite 0.9.10 update loaded and verified, listing its parts." loading="lazy" width="1384" height="515"></div>
+      </div>
+
+      <div class="feature">
+        <div>
+          <h3>A radio with no radio</h3>
+          <p>The Hardware Simulator runs the real Ferrite firmware inside the app. Press keys, trigger an APRS message, a weather alert or a GPS fix, and connect the console to it as if it were a real radio.</p>
+          <p>Good for learning the menus, or for trying a codeplug before writing it.</p>
+        </div>
+        <div class="shot"><img src="img/simulator.png" alt="The Hardware Simulator showing the radio's screen and keypad beside buttons for simulated events." loading="lazy" width="1114" height="662"></div>
+      </div>
+
+      <div class="feature">
+        <div>
+          <h3>Bridges to other programs</h3>
+          <p>A Hamlib <code>rigctld</code> server lets Gpredict, WSJT-X, fldigi and loggers tune the radio. A KISS TNC over TCP connects Xastir, YAAC, APRSIS32 or Direwolf to the radio's packet modem.</p>
+        </div>
+        <div class="shot"><img src="img/bridges.png" alt="Bridges page with the Hamlib rigctld server and the KISS TNC over TCP." loading="lazy" width="1147" height="412"></div>
+      </div>
+
+      <div class="grid3">
+        <div class="card"><h3>Radio settings</h3><p>Every menu setting, searchable and grouped like the radio's menu, plus ACARS, crossband and DTMF memories.</p></div>
+        <div class="card"><h3>APRS</h3><p>Messages, quick messages, heard stations with graphs, waypoints (CSV and GPX), contacts and a map.</p></div>
+        <div class="card"><h3>Pager and decoders</h3><p>POCSAG pager feed with capcode names, and SAME, DSC, AIS, DTMF and Selcall decodes.</p></div>
+        <div class="card"><h3>SSTV pictures</h3><p>Save received pictures as PNG and load your own picture to send.</p></div>
+        <div class="card"><h3>Codeplug linter</h3><p>Checks your channels against your ITU region's band plan and fixes the safe problems in one click.</p></div>
+        <div class="card"><h3>Codeplugs and packs</h3><p>Ferrite's <code>.ferrite</code> files, diff and merge, and reusable zone packs.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="download">
+    <div class="wrap">
+      <h2>Download</h2>
+      <p class="sub">RustPlug 0.9.10, with Ferrite 0.9.10 built in. Nothing to install: download and run. <a href="https://github.com/joravar/rustplug/releases/tag/v0.9.10">Release notes and checksums</a>.</p>
+      <div class="dl">
+        <div class="card">
+          <h3>Windows 10 and 11</h3>
+          <p>A single portable <code>.exe</code> for 64-bit Windows. USB cable and Bluetooth.</p>
+          <a class="btn primary" href="https://github.com/joravar/rustplug/releases/download/v0.9.10/RustPlug-0.9.10-windows-x64-portable.exe">Windows .exe</a>
+        </div>
+        <div class="card">
+          <h3>Linux</h3>
+          <p>x86_64 build. Unpack and run <code>./rustplug</code>. USB cable and Bluetooth.</p>
+          <a class="btn primary" href="https://github.com/joravar/rustplug/releases/download/v0.9.10/RustPlug-0.9.10-linux-x86_64.tar.gz">Linux .tar.gz</a>
+        </div>
+        <div class="card">
+          <h3>In your browser</h3>
+          <p>The same app, nothing to download. Needs Chrome or Edge on a desktop for USB and Bluetooth.</p>
+          <a class="btn primary" href="app/">Open RustPlug</a>
+        </div>
+      </div>
+      <p class="meta">No macOS build yet. You need a radio running Ferrite, or the stock firmware and the USB programming cable to install it. New to Ferrite? Start with <a href="manual/#getting-started">Getting started</a>.</p>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="wrap">
+    <div class="links">
+      <a href="manual/">Manual</a>
+      <a href="manual/quick-reference.html">Quick reference</a>
+      <a href="https://github.com/joravar/rustplug">Source</a>
+      <a href="https://github.com/joravar/rustplug/issues">Report a problem</a>
+      <a href="https://ferritefw.dev">Ferrite firmware</a>
+    </div>
+    <p>RustPlug is free for noncommercial use under the <a href="https://github.com/joravar/rustplug/blob/main/LICENSE.md">PolyForm Noncommercial 1.0.0</a> license. Required Notice: Copyright 2026 Alex Harvey (https://ferritefw.dev). RustPlug is an independent project and is not affiliated with or endorsed by FerriteFW or Radtel.</p>
+  </div>
+</footer>
+</body>
+</html>

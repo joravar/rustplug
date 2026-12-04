@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RustPlug quick reference · 0.9.10</title>
+<link rel="stylesheet" href="../style.css">
+<script src="../site.js"></script>
+</head>
+<body>
+<header class="top no-print">
+  <div class="top-in">
+    <a class="brand" href="../"><span class="brand-mark"><svg viewBox="0 0 24 24"><path d="M3 8h4v8H3zm7-5h4v18h-4zm7 5h4v8h-4z"/></svg></span>RUSTPLUG</a>
+    <nav class="nav"><a href="./">Manual</a><a href="javascript:window.print()">Print</a></nav>
+    <div class="nav-r"><button class="theme-btn" type="button">☾ Dark</button></div>
+  </div>
+</header>
+<main class="sheet">
+  <h1>RustPlug quick reference</h1>
+  <p class="hint">RustPlug 0.9.10 · Ferrite 0.9.10 · RT-950 Pro. One page; print on A4 or Letter, landscape. Full guide: the <a href="./">manual</a>.</p>
+  <div class="cols">
+    <section><h2>Connect</h2><dl>
+      <dt>USB cable (fastest, flashing, audio)</dt><dd>Connect with cable</dd>
+      <dt>Wireless</dt><dd>Bluetooth</dd>
+      <dt>Try without a radio</dt><dd>Demo radio</dd>
+      <dt>Real firmware, no radio</dt><dd>Simulator</dd>
+      <dt>Load radio into the table</dt><dd>Read</dd>
+      <dt>Send the table to the radio</dt><dd>Write…</dd>
+      <dt>Open / save a codeplug</dt><dd>File ▾</dd>
+    </dl></section>
+
+    <section><h2>Live View keys</h2><dl>
+      <dt>Arrows</dt><dd>↑ ↓ ← →</dd>
+      <dt>OK / MENU</dt><dd>Enter</dd>
+      <dt>BACK</dt><dd>Esc</dd>
+      <dt>A·B·C slot</dt><dd>S</dd>
+      <dt>V/M</dt><dd>V</dd>
+      <dt>SIDE1 / SIDE2</dt><dd>Q / W</dd>
+      <dt>Knob</dt><dd>[ ] or wheel</dd>
+      <dt>Long press</dt><dd>Shift+key, hold 0.7 s, right-click</dd>
+      <dt>PTT</dt><dd>never from Live View</dd>
+    </dl></section>
+
+    <section><h2>Simulator extras</h2><dl>
+      <dt>PTT A</dt><dd>Space</dd>
+      <dt>APRS message / weather alert</dt><dd>M / N</dd>
+      <dt>GPS fix / Bluetooth</dt><dd>F5 / F6</dd>
+      <dt>Battery / empty battery</dt><dd>F7 / F9</dd>
+      <dt>Power switch</dt><dd>F8</dd>
+      <dt>Crossband / beacon</dt><dd>X / B</dd>
+      <dt>Broadcast FM with RDS</dt><dd>R</dd>
+      <dt>Home layout</dt><dd>L</dd>
+      <dt>Speaker mic</dt><dd>K</dd>
+      <dt>Screenshot</dt><dd>F12</dd>
+    </dl></section>
+
+    <section><h2>Channels</h2><dl>
+      <dt>Repeater offset</dt><dd>Quick Shift ±600k ±5M</dd>
+      <dt>Many at once</dt><dd>tick rows → bulk bar</dd>
+      <dt>Undo / redo</dt><dd>100 steps</dd>
+      <dt>Name length</dt><dd>16 (zones 16, presets 12)</dd>
+      <dt>Zone size</dt><dd>256 channels</dd>
+      <dt>Repeaters near you</dt><dd>Add from Library → Near Me</dd>
+      <dt>Other radios</dt><dd>Import / Export CHIRP</dd>
+      <dt>Problems only</dt><dd>Issues only</dd>
+    </dl></section>
+
+    <section><h2>Firmware</h2><dl>
+      <dt>Update Ferrite</dt><dd>Use built-in → Flash</dd>
+      <dt>Stock → Ferrite</dt><dd>First-Time Install, 3 steps</dd>
+      <dt>Keep the backup</dt><dd>.bin from step 2</dd>
+      <dt>Return to stock</dt><dd>.bin + stock .BTF</dd>
+      <dt>HF SSB / CW</dt><dd>Pick Stock .BTF</dd>
+      <dt>Battery</dt><dd>above 50%</dd>
+      <dt>Calibration</dt><dd>never written</dd>
+    </dl></section>
+
+    <section><h2>Bridges</h2><dl>
+      <dt>Hamlib (Gpredict, WSJT-X)</dt><dd>127.0.0.1:4532</dd>
+      <dt>Rig to choose</dt><dd>NET rigctl, model 2</dd>
+      <dt>Remote PTT</dt><dd>off unless ticked</dd>
+      <dt>KISS TNC (Xastir, YAAC)</dt><dd>127.0.0.1:8001</dd>
+      <dt>Radio KISS port</dt><dd>MENU 0 5 8 = Cable</dd>
+    </dl></section>
+
+    <section><h2>Limits</h2><dl>
+      <dt>Channels</dt><dd>4,000</dd>
+      <dt>Satellites</dt><dd>32</dd>
+      <dt>Waypoints / contacts</dt><dd>2,032 / 1,016</dd>
+      <dt>APRS message</dt><dd>67 characters</dd>
+      <dt>Quick messages</dt><dd>9</dd>
+      <dt>DTMF memories</dt><dd>16 (MENU 0 8 3)</dd>
+      <dt>Pager names</dt><dd>16</dd>
+      <dt>ACARS frequencies</dt><dd>8</dd>
+      <dt>SSTV picture</dt><dd>320 × 256</dd>
+    </dl></section>
+
+    <section><h2>Settings menu</h2><dl>
+      <dt>Watch and scan</dt><dd>0 1</dd>
+      <dt>Channels</dt><dd>0 2</dd>
+      <dt>Tools</dt><dd>0 3</dd>
+      <dt>Decoders and alerts</dt><dd>0 4</dd>
+      <dt>APRS</dt><dd>0 5</dd>
+      <dt>GPS and time</dt><dd>0 6</dd>
+      <dt>Display, sound, power</dt><dd>0 7</dd>
+      <dt>Transmit</dt><dd>0 8</dd>
+      <dt>System</dt><dd>0 9</dd>
+    </dl></section>
+  </div>
+</main>
+</body>
+</html>

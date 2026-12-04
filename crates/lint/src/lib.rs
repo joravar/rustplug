@@ -43,11 +43,13 @@ impl Region {
         }
     }
 
-    /// Map Ferrite `INFO.region` byte (0=US/R2, 1=EU/R1, 2=R3) to a `Region`.
+    /// Map Ferrite's `INFO.region` byte to an ITU region. The byte is the radio's stored region
+    /// (`ferrite_core::txplan::Region::ALL` index + 1, Console's `radioRegion`): 0 not set, 1 US, 2 Canada,
+    /// 3 UK, 4 Europe, 5 Australia, 6 New Zealand, 7 Japan, 8 Other. Not set or Other stays Region 2.
     pub fn from_radio_byte(b: u8) -> Self {
         match b {
-            1 => Self::Region1EuropeAfrica,
-            2 => Self::Region3AsiaPacific,
+            3 | 4 => Self::Region1EuropeAfrica,
+            5..=7 => Self::Region3AsiaPacific,
             _ => Self::Region2Americas,
         }
     }
@@ -582,6 +584,25 @@ mod tests {
     use super::*;
     use ferrite_console_core::channels::{ChanView, ZoneView};
     use ferrite_console_core::demo::demo_set;
+
+    /// The radio's region byte is `txplan::Region::ALL`'s index + 1: Canada (2) is Region 2, not Asia-Pacific.
+    #[test]
+    fn radio_region_byte_maps_to_itu_region() {
+        let want = [
+            (0, Region::Region2Americas),
+            (1, Region::Region2Americas),
+            (2, Region::Region2Americas),
+            (3, Region::Region1EuropeAfrica),
+            (4, Region::Region1EuropeAfrica),
+            (5, Region::Region3AsiaPacific),
+            (6, Region::Region3AsiaPacific),
+            (7, Region::Region3AsiaPacific),
+            (8, Region::Region2Americas),
+        ];
+        for (b, r) in want {
+            assert_eq!(Region::from_radio_byte(b), r, "byte {b}");
+        }
+    }
 
     #[test]
     fn catches_and_fixes_airband_tx_mode_and_name() {

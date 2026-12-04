@@ -1,5 +1,7 @@
 # RustPlug
 
+**[Website](https://joravar.github.io/rustplug/) · [Manual](https://joravar.github.io/rustplug/manual/) · [Open in browser](https://joravar.github.io/rustplug/app/) · [Download](https://github.com/joravar/rustplug/releases/latest)**
+
 A 100% pure-Rust **Console, Firmware Builder/Packager, and Hardware Simulator** for the **Radtel RT-950 Pro** running open-source **Ferrite** firmware, built with `egui` / `eframe` for **native Windows / Linux / macOS** and **desktop browsers (WebAssembly)** — with zero JavaScript, TypeScript, Node, or Python required.
 
 ## Complete Feature Matrix
@@ -26,13 +28,14 @@ A 100% pure-Rust **Console, Firmware Builder/Packager, and Hardware Simulator** 
 - **Amateur Satellites:** Bundled `sats.json` + Custom 3-line NORAD/Alpha-5 TLE builder, up to 32 radio picks, **WMM2025 magnetic declination**, UTC clock sync, auto-refresh on connect, and **Interactive 2-Orbit SGP4 Ground-Track & Footprint World Map + 48h Pass Predictor**.
 - **SSTV Pictures:** Read all 4 SPI flash slots (`0x15D000 + k * 0x29000`), view & save received `Robot 36` / `Martin M1` / `Scottie S1` / `PD90` / `PD120` images as PNG, and center-crop/upload any PNG/JPEG to Slot 0 (`320 × 256` `RGB565`) with CRC-32 verification.
 - **Event Log, Terminal, Regional RF Linter & 8-Part `.ferrite` v2 Codeplugs:** Full 8-source `LOG_READ` viewer with CSV export, interactive `LINE_CMDS` terminal, ITU Region 1/2/3 RF linter with 1-click fixes, 8-part `.ferrite` v2 zip read/write (`channels`, `presets`, `settings`, `aprs`, `contacts`, `quick`, `waypoints`, `dtmf`), Diff/Merge, Zone Packs, and About (with 20-char Base32 Radio UID).
+- **Bridges (desktop):** Hamlib-compatible **`rigctld` server** (NET rigctl, model 2; port 4532) for Gpredict Doppler, WSJT-X, fldigi and loggers: frequency, FM/FMN/AM mode, VFO A/B/C, S-meter, and opt-in remote PTT with keepalive and unkey-on-disconnect. **KISS TNC over TCP** (port 8001) relaying the radio's cable KISS port (MENU 0 5 8 = Cable) to KISS-over-TCP clients (Xastir, YAAC, APRSIS32, PinPoint, Direwolf's `kissutil`) in whole frames; tested end-to-end with Direwolf 1.6 as the TNC (`examples/kiss_bridge`).
 
 ## Quick Start
 
 ```bash
 # 1. Clone pinned upstream Ferrite crates
-git clone https://github.com/FerriteFW/console.git upstream/console && git -C upstream/console checkout 2b563d74b82698a1101b8b0e8395a1ef3d7e0d4d
-git clone https://github.com/FerriteFW/ferrite.git upstream/ferrite && git -C upstream/ferrite checkout dbc9bf3fec558ae063e39d1d20d9a20b2167efce
+git clone https://github.com/FerriteFW/console.git upstream/console && git -C upstream/console checkout 2ab4af85edd6c66a1c63fcb9849a5f32aa4cad65  # v0.9.10
+git clone https://github.com/FerriteFW/ferrite.git upstream/ferrite && git -C upstream/ferrite checkout b5fd2a7baa71a3cea2b58ac99e045617849b8c73  # v0.9.10
 
 # 2. Run workspace unit tests
 cargo test
@@ -45,6 +48,25 @@ run-windows.cmd --build
 
 # 5. Firmware packager & builder CLI
 cargo run -p rustplug-fw-studio --bin rustplug-fw -- help
+```
+
+## Release
+
+Releases ship the app per platform with Ferrite's firmware built in (as Ferrite Console does): the update file, the
+First-Time Install reader and the Back-to-Stock restorer. Firmware Studio's **Use built-in** buttons load them, so no
+separate firmware download is needed.
+
+```bash
+# Linux tar.gz and web zip (WSL); builds the firmware from a clean upstream/ferrite checkout into target/release-fw
+tools/release.sh 0.9.10
+
+# Windows portable .exe (GNU toolchain), embedding the same firmware
+set RUSTPLUG_FIRMWARE_DIR=<repo>\target\release-fw
+set RUSTPLUG_FIRMWARE_VERSION=0.9.10
+cargo build --offline --release -p rustplug --target x86_64-pc-windows-gnu --features native-ble,bundled-firmware
+
+# Website (site/) and the browser build (dist/) to the gh-pages branch
+tools/publish-site.sh
 ```
 
 ## Licence & Attribution

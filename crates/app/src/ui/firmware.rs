@@ -60,6 +60,8 @@ pub struct FirmwareUiState {
 
     // 1. Update tab
     pub dev_unsigned: bool,
+    /// Decision 477: the owner said to go on with the radio's battery under 50% (under 30% is always refused).
+    pub battery_go_on: bool,
     pub ffw_name: String,
     pub ffw_bytes: Option<Vec<u8>>,
     pub ffw_parsed: Option<Result<Ffw, Vec<String>>>,
@@ -98,6 +100,7 @@ impl Default for FirmwareUiState {
             sub: FirmwareSubTab::Update,
             selected_port: String::new(),
             dev_unsigned: false,
+            battery_go_on: false,
             ffw_name: String::new(),
             ffw_bytes: None,
             ffw_parsed: None,
@@ -184,6 +187,27 @@ impl FirmwareUiState {
             self.ffw_parsed = Some(parsed);
             self.ffw_bytes = Some(bytes);
             outcome
+        }
+    }
+
+    /// "Use built-in Ferrite": the update file that comes with this RustPlug (a release build), loaded as a picked
+    /// one. It is RustPlug's own build of Ferrite's source, so unsigned: taken as a local build is.
+    fn bundled_ferrite_button(&mut self, ui: &mut egui::Ui, p: Palette, actions: &mut FirmwareUiActions) {
+        let Some(b) = crate::bundled::FERRITE else { return };
+        if ui
+            .add(theme::primary_button(format!("Use built-in {}", crate::bundled::label()), p))
+            .on_hover_text(format!(
+                "{} comes with this RustPlug ({} KB): no download needed. It is built from Ferrite's source, not signed by FerriteFW.",
+                b.name,
+                b.bytes.len() / 1024
+            ))
+            .clicked()
+        {
+            self.dev_unsigned = true;
+            match self.load_ffw_or_btf(b.name.into(), b.bytes.to_vec()) {
+                Ok(m) => actions.notice = Some(m),
+                Err(e) => actions.error = Some(e),
+            }
         }
     }
 
@@ -403,6 +427,7 @@ impl FirmwareUiState {
                 ui.add_space(10.0);
 
                 ui.horizontal_wrapped(|ui| {
+                    self.bundled_ferrite_button(ui, p, actions);
                     if ui.button("📂 Choose .ffw or .btf…").clicked() {
                         actions.pick_ffw = true;
                     }
@@ -446,6 +471,7 @@ impl FirmwareUiState {
                             }
 
                             ui.add_space(10.0);
+                            battery_go_on_box(ui, &mut self.battery_go_on, p);
                             if let Some(bytes) = &self.ffw_bytes {
                                 let port_opt = (!self.selected_port.is_empty()).then(|| self.selected_port.clone());
                                 if ui
@@ -530,6 +556,15 @@ impl FirmwareUiState {
                 // Step 1: Reader BTF + Dump
                 ui.strong("Step 1 — Read-Only Whole-Chip Backup");
                 ui.horizontal_wrapped(|ui| {
+                    if let Some(b) = crate::bundled::READER {
+                        if ui
+                            .add(theme::primary_button(format!("Use built-in reader ({})", crate::bundled::label()), p))
+                            .on_hover_text("The read-only backup reader that comes with this RustPlug: no download needed")
+                            .clicked()
+                        {
+                            self.load_reader_btf(b.name.into(), b.bytes.to_vec());
+                        }
+                    }
                     if ui.button("📂 Choose ferrite-reader.btf…").clicked() {
                         actions.pick_reader_btf = true;
                     }
@@ -611,6 +646,7 @@ impl FirmwareUiState {
                 // Step 3: Flash Ferrite .ffw
                 ui.strong("Step 3 — Install Ferrite (.ffw)");
                 ui.horizontal_wrapped(|ui| {
+                    self.bundled_ferrite_button(ui, p, actions);
                     if ui.button("📂 Choose .ffw…").clicked() {
                         actions.pick_ffw = true;
                     }
@@ -665,6 +701,22 @@ impl FirmwareUiState {
                 );
                 ui.add_space(10.0);
 
+                if let Some(b) = crate::bundled::RESTORER {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new("Ferrite not running on the radio? Flash the restorer with the bootloader first:")
+                                .color(p.sub),
+                        );
+                        if ui
+                            .button(format!("💾 Save built-in {}…", b.name))
+                            .on_hover_text("The Back-to-Stock restorer image that comes with this RustPlug")
+                            .clicked()
+                        {
+                            actions.save_bytes = Some((b.name.into(), "Ferrite restorer image", "btf", b.bytes.to_vec()));
+                        }
+                    });
+                    ui.add_space(6.0);
+                }
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("📂 1. Choose Saved Whole-Chip Backup (.bin)…").clicked() {
                         actions.pick_backup_bin = true;
@@ -727,6 +779,7 @@ impl FirmwareUiState {
                     .restore_stock_check
                     .as_ref()
                     .is_some_and(|c| c.problems.is_empty());
+                battery_go_on_box(ui, &mut self.battery_go_on, p);
                 if ui
                     .add_enabled(
                         connected.is_some() && !busy && b_ok && s_ok,
@@ -937,5 +990,17 @@ impl FirmwareUiState {
                     }
                 }
             });
+    }
+}
+
+/// Decision 477 (UPD-29, BACKUP-7.5): RustPlug reads the radio's battery before writing firmware or stock data.
+/// Under 50% it stops unless this is ticked; under 30% it always refuses.
+fn battery_go_on_box(ui: &mut egui::Ui, go_on: &mut bool, p: Palette) {
+    ui.checkbox(go_on, "Go on with the battery under 50%").on_hover_text(
+        "Before writing, RustPlug reads the radio's battery. Under 50% it stops unless this is ticked; under 30% it \
+         always refuses: a radio that goes flat part way can be left without working firmware.",
+    );
+    if *go_on {
+        ui.colored_label(p.amber, "Charge the radio to over 50% first if you can.");
     }
 }

@@ -9,6 +9,8 @@ description = "RustPlug: 100% pure-Rust codeplug studio for Radtel RT-950 Pro ru
 [features]
 default = []
 native-ble = ["rustplug-link-io/native-ble"]
+# Release builds: embed Ferrite's update file, the reader and the restorer from RUSTPLUG_FIRMWARE_DIR (src/bundled.rs).
+bundled-firmware = []
 
 [[bin]]
 name = "rustplug"
@@ -20,6 +22,7 @@ egui.workspace = true
 egui_extras.workspace = true
 ferrite-console-core.workspace = true
 ferrite-core.workspace = true
+ferrite-ui = { workspace = true, features = ["std"] }
 futures = "0.3"
 rfd = { version = "0.15", default-features = false, features = ["tokio", "xdg-portal"] }
 rustplug-codeplug.workspace = true

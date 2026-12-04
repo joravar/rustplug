@@ -11,7 +11,7 @@ use rustplug_codeplug::{
     pack_from_json, pack_to_json, read_codeplug_bytes, write_ferrite_zip, ArchiveContact,
     CodeplugArchive, RadioMeta, ZonePack,
 };
-use rustplug_link_io::{AsyncLink, ContactEntry};
+use rustplug_link_io::{AsyncLink, ContactEntry, TransportKind};
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-ble"))]
 use rustplug_link_io::BleDeviceInfo;
 #[cfg(not(target_arch = "wasm32"))]
@@ -20,6 +20,7 @@ use rustplug_lint::{lint_all, LintIssue, Region, Severity};
 
 use crate::editor::{EditorState, PersistedDraft, ZoneFilter};
 use crate::file_io::{self, BinaryPickKind, FileDialogResult, TextPickKind};
+use crate::history::History;
 use crate::theme::{self, Palette, ThemeMode};
 use crate::ui::activity::ActivityUiState;
 use crate::ui::aprs::AprsUiState;
@@ -42,7 +43,10 @@ use crate::worker::{ConnectedInfo, RadioWorker, WorkerCmd, WorkerEvent};
 
 const DRAFT_STORAGE_KEY: &str = "rustplug.draft.v1";
 const PACKS_STORAGE_KEY: &str = "rustplug.zone_packs.v1";
+const HISTORY_STORAGE_KEY: &str = "rustplug.station_history.v1";
 const THEME_STORAGE_KEY: &str = "rustplug.theme.v1";
+/// Your callsign for the Hardware Simulator's radio (in place of the firmware sample's VA7FER).
+const SIM_CALL_STORAGE_KEY: &str = "rustplug.sim_callsign.v1";
 
 /// Top-level sidebar sections covering 100% of Ferrite Console + Firmware Studio + Simulator.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -58,6 +62,7 @@ enum Section {
     Simulator,
     ActivityLog,
     Terminal,
+    Bridges,
     Linter,
     Codeplugs,
     About,
@@ -123,6 +128,7 @@ pub struct RustPlugApp {
     settings_ui: SettingsUiState,
     dtmf_ui: DtmfUiState,
     aprs_ui: AprsUiState,
+    bridges_ui: crate::ui::bridges::BridgesUiState,
     decoders_ui: DecodersUiState,
     satellites_ui: SatellitesUiState,
     sstv_ui: SstvUiState,
@@ -159,7 +165,9 @@ impl RustPlugApp {
         let mut theme_mode = ThemeMode::Dark;
         let mut editor = EditorState::default();
         let mut codeplug_ui = CodeplugUiState::default();
+        let mut aprs_ui = AprsUiState::default();
         let mut notice_line = None;
+        let mut simulator_ui = SimulatorUiState::default();
 
         if let Some(storage) = cc.storage {
             if let Some(t) = storage.get_string(THEME_STORAGE_KEY) {
@@ -181,6 +189,17 @@ impl RustPlugApp {
             if let Some(raw_packs) = storage.get_string(PACKS_STORAGE_KEY) {
                 if let Ok(packs) = serde_json::from_str::<Vec<ZonePack>>(&raw_packs) {
                     codeplug_ui.packs = packs;
+                }
+            }
+            if let Some(call) = storage.get_string(SIM_CALL_STORAGE_KEY) {
+                if !call.is_empty() {
+                    simulator_ui.apply_callsign(&call);
+                }
+            }
+            if let Some(raw) = storage.get_string(HISTORY_STORAGE_KEY) {
+                if let Ok(mut h) = serde_json::from_str::<History>(&raw) {
+                    h.prune(rustplug_link_io::time::unix_ms());
+                    aprs_ui.history = h;
                 }
             }
         }
@@ -225,12 +244,13 @@ impl RustPlugApp {
             live_ui: LiveUiState::default(),
             settings_ui: SettingsUiState::default(),
             dtmf_ui: DtmfUiState::default(),
-            aprs_ui: AprsUiState::default(),
+            aprs_ui,
+            bridges_ui: Default::default(),
             decoders_ui: DecodersUiState::default(),
             satellites_ui: SatellitesUiState::default(),
             sstv_ui: SstvUiState::default(),
             firmware_ui: FirmwareUiState::default(),
-            simulator_ui: SimulatorUiState::default(),
+            simulator_ui,
             activity_ui: ActivityUiState::default(),
             terminal_ui: TerminalUiState::default(),
             lint_ui,
@@ -405,7 +425,7 @@ impl RustPlugApp {
                         self.aprs_ui.set_aprs_settings(ap);
                     }
                     if let Some(hd) = snap.aprs_heard {
-                        self.aprs_ui.heard = hd;
+                        self.aprs_ui.set_heard(hd);
                     }
                     if let Some(ms) = snap.aprs_msgs {
                         self.aprs_ui.msgs = ms;
@@ -533,9 +553,13 @@ impl RustPlugApp {
                         self.notice_line = Some("Wrote POCSAG pager capcode names.".into());
                     }
                 }
+                WorkerEvent::RigPtt(on) => self.bridges_ui.rig_keyed = on,
+                WorkerEvent::RadioPlace(place) => {
+                    self.aprs_ui.me = place;
+                }
                 WorkerEvent::AprsLoaded { heard, msgs, contacts, aprs_settings } => {
                     self.busy = None;
-                    self.aprs_ui.heard = heard;
+                    self.aprs_ui.set_heard(heard);
                     self.aprs_ui.msgs = msgs;
                     if let Some(ct) = contacts {
                         self.aprs_ui.set_contacts(ct);
@@ -1091,6 +1115,19 @@ impl RustPlugApp {
                         self.section = Section::Terminal;
                     }
 
+                    let bridges_badge = format!("{}", self.bridges_ui.running());
+                    if theme::sidebar_item(
+                        ui,
+                        "Bridges",
+                        self.section == Section::Bridges,
+                        (self.bridges_ui.running() > 0).then_some((bridges_badge.as_str(), p.green, p.bg)),
+                        p,
+                    )
+                    .clicked()
+                    {
+                        self.section = Section::Bridges;
+                    }
+
                     let lint_badge_str = format!("{total_issues}");
                     let lint_badge = (total_issues > 0).then_some((
                         lint_badge_str.as_str(),
@@ -1140,32 +1177,9 @@ impl RustPlugApp {
         egui::TopBottomPanel::top("connection_bar")
             .frame(bar_frame)
             .show(ctx, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    let dot_color = if self.busy.is_some() {
-                        p.amber
-                    } else if self.connected.is_some() {
-                        p.green
-                    } else {
-                        p.dim
-                    };
-                    theme::status_dot(ui, dot_color);
-                    ui.label(RichText::new(&self.status_line).strong());
-
-                    if let Some(info) = &self.connected {
-                        let who = if info.callsign.is_empty() {
-                            "no callsign"
-                        } else {
-                            &info.callsign
-                        };
-                        ui.label(
-                            RichText::new(format!(
-                                "·  {who} · {} · {} · {} ch · {} zones",
-                                info.firmware, info.build, info.channels, info.zones
-                            ))
-                            .color(p.sub),
-                        );
-                    }
-
+                // Buttons are laid out first (right to left) so they always keep their room; the status text then
+                // gets what is left and is cut with "…" instead of running under them.
+                ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
                             .button(self.theme_mode.icon_label())
@@ -1299,8 +1313,44 @@ impl RustPlugApp {
                                 self.worker.send(WorkerCmd::ReadAll);
                             }
                         }
+
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            let dot_color = if self.busy.is_some() {
+                                p.amber
+                            } else if self.connected.is_some() {
+                                p.green
+                            } else {
+                                p.dim
+                            };
+                            theme::status_dot(ui, dot_color);
+                            let mut text = self.status_line.clone();
+                            if let Some(info) = &self.connected {
+                                let who = if info.callsign.is_empty() { "no callsign" } else { &info.callsign };
+                                text.push_str(&format!(
+                                    "  ·  {who} · {} · {} · {} ch · {} zones",
+                                    info.firmware, info.build, info.channels, info.zones
+                                ));
+                            }
+                            ui.add(egui::Label::new(RichText::new(&text).strong()).truncate())
+                                .on_hover_text(&text);
+                        });
                     });
                 });
+
+                // TX-52 (Ferrite 0.9.10): the radio's own PTT is off while Console is on the cable. Its own line, so
+                // the bar's buttons never get pushed over.
+                if let Some(info) = self.connected.as_ref() {
+                    if info.kind == TransportKind::Cable && cable_blocks_ptt(&info.firmware) {
+                        ui.label(
+                            RichText::new(
+                                "⚠ The radio's PTT is off while it is connected over the cable (Ferrite 0.9.10+). It \
+                                 works again about 10 s after you disconnect; Bluetooth doesn't block it.",
+                            )
+                            .small()
+                            .color(p.amber),
+                        );
+                    }
+                }
 
                 // Pending Layout 2 -> 3 Migration Banner (`Finish the update…`)
                 if self
@@ -2147,8 +2197,16 @@ impl eframe::App for RustPlugApp {
         if let Ok(json) = serde_json::to_string(&self.editor.to_draft()) {
             storage.set_string(DRAFT_STORAGE_KEY, json);
         }
+        storage.set_string(SIM_CALL_STORAGE_KEY, self.simulator_ui.callsign.clone());
         if let Ok(packs_json) = serde_json::to_string(&self.codeplug_ui.packs) {
             storage.set_string(PACKS_STORAGE_KEY, packs_json);
+        }
+        if self.aprs_ui.history.dirty {
+            self.aprs_ui.history.prune(rustplug_link_io::time::unix_ms());
+            if let Ok(json) = serde_json::to_string(&self.aprs_ui.history) {
+                storage.set_string(HISTORY_STORAGE_KEY, json);
+                self.aprs_ui.history.dirty = false;
+            }
         }
     }
 
@@ -2359,8 +2417,18 @@ impl eframe::App for RustPlugApp {
                     file_io::pick_text_file(
                         TextPickKind::WaypointsCsv,
                         "Import Waypoints CSV",
-                        "CSV (.csv)",
-                        &["csv"],
+                        "Waypoints (.csv, .gpx)",
+                        &["csv", "gpx"],
+                        self.file_tx.clone(),
+                        ctx.clone(),
+                    );
+                }
+                if let Some(gpx) = act.export_waypoints_gpx {
+                    file_io::save_text_file(
+                        "rt950pro-waypoints.gpx".into(),
+                        "GPX 1.1",
+                        "gpx",
+                        gpx,
                         self.file_tx.clone(),
                         ctx.clone(),
                     );
@@ -2578,6 +2646,7 @@ impl eframe::App for RustPlugApp {
                         port_name,
                         ffw_bytes,
                         dev_unsigned,
+                        battery_go_on: self.firmware_ui.battery_go_on,
                     });
                 }
                 if act.run_migration {
@@ -2603,6 +2672,7 @@ impl eframe::App for RustPlugApp {
                         backup_name,
                         confirmed_uid,
                         stock_btf,
+                        battery_go_on: self.firmware_ui.battery_go_on,
                     });
                 }
                 #[cfg(not(target_arch = "wasm32"))]
@@ -2635,6 +2705,18 @@ impl eframe::App for RustPlugApp {
                 if let Some(e) = act.error {
                     self.error_line = Some(e);
                 }
+                if let Some((call, region)) = act.callsign_applied {
+                    // The radio says its callsign and region in INFO at connect: show the new ones now.
+                    if connected_to_sim {
+                        if let Some(info) = self.connected.as_mut() {
+                            info.callsign = call.clone();
+                            info.region = region;
+                        }
+                        self.lint_ui.config.region = Region::from_radio_byte(region);
+                        self.recompute_lint();
+                    }
+                    self.notice_line = Some(format!("The simulated radio's callsign is now {call}."));
+                }
             }
 
             Section::ActivityLog => {
@@ -2645,6 +2727,15 @@ impl eframe::App for RustPlugApp {
                 if let Some((fname, csv)) = act.export_csv {
                     file_io::save_text_file(fname, "Event Log CSV", "csv", csv, self.file_tx.clone(), ctx.clone());
                 }
+            }
+
+            Section::Bridges => {
+                #[cfg(not(target_arch = "wasm32"))]
+                let ports: Vec<String> = self.ports.iter().map(|pi| pi.name.clone()).collect();
+                #[cfg(target_arch = "wasm32")]
+                let ports: Vec<String> = Vec::new();
+                let b = crate::ui::bridges::BridgesCtx { connected: self.connected.as_ref(), ports, worker_tx: self.worker.sender() };
+                self.bridges_ui.render(ctx, b, p);
             }
 
             Section::Terminal => {
@@ -2723,5 +2814,37 @@ impl eframe::App for RustPlugApp {
 
         self.render_modals(ctx, p);
         self.render_welcome_modal(ctx, p);
+    }
+}
+
+/// TX-52: Ferrite 0.9.10 and later turn the radio's PTT off while Console is on the cable. `firmware` is the HELLO
+/// version ("0.9.10", "v0.9.10-dev+abc", ...); an unparsable version is treated as new (warn rather than not).
+fn cable_blocks_ptt(firmware: &str) -> bool {
+    let core = firmware.trim().trim_start_matches(['v', 'V']);
+    let nums: Vec<u32> = core
+        .split(|c: char| !c.is_ascii_digit())
+        .take_while(|s| !s.is_empty())
+        .take(3)
+        .filter_map(|s| s.parse().ok())
+        .collect();
+    match nums.as_slice() {
+        [a, b, c] => (*a, *b, *c) >= (0, 9, 10),
+        [a, b] => (*a, *b) >= (0, 10),
+        _ => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cable_blocks_ptt;
+
+    #[test]
+    fn cable_ptt_notice_from_0_9_10() {
+        assert!(!cable_blocks_ptt("0.9.9"));
+        assert!(cable_blocks_ptt("0.9.10"));
+        assert!(cable_blocks_ptt("v0.9.10-dev+abc"));
+        assert!(cable_blocks_ptt("1.0.0"));
+        assert!(!cable_blocks_ptt("0.8.5"));
+        assert!(cable_blocks_ptt("unknown"));
     }
 }
