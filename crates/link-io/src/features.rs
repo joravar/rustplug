@@ -888,6 +888,39 @@ mod tests {
     use crate::sim_transport::SimAsyncTransport;
 
     #[tokio::test]
+    async fn sim_firmware_rig_bridge_ops() {
+        use crate::rigctl::RadioMode;
+        use ferrite_core::link::Ptt;
+        let (sim_t, _shared) = SimAsyncTransport::new_booted();
+        let ConnectState::Connected(mut link) = AsyncLink::connect(Box::new(sim_t)).await.expect("connect sim") else {
+            panic!("SimCore should not require a PIN on cable");
+        };
+        let s = link.read_rig_state().await.expect("STATE");
+        assert_eq!(s.slots.len(), 3, "{s:?}");
+        link.rig_set_freq(0, 146_520_000).await.expect("tune slot A");
+        let s = link.read_rig_state().await.expect("STATE again");
+        assert_eq!(s.slots[0].hz, 146_520_000, "{s:?}");
+        link.rig_set_mode(0, RadioMode::Nfm).await.expect("mode");
+        assert_eq!(link.read_rig_state().await.unwrap().slots[0].mode, "NFM");
+        link.rig_set_mode(0, RadioMode::Fm).await.expect("mode back");
+        // keyed with every PTT check, or refused with the radio's reason; unkey always ok
+        match link.remote_ptt(Ptt::On(0)).await {
+            Ok(()) => {
+                eprintln!("sim keyed remote PTT");
+                link.remote_ptt(Ptt::Alive).await.expect("keepalive while keyed");
+                assert!(link.read_rig_state().await.unwrap().slots[0].transmitting, "slot A keyed");
+            }
+            Err(crate::LinkError::RadioStatus { reason, .. }) => {
+                eprintln!("sim refused remote PTT: {reason}");
+                assert!(!reason.is_empty());
+            }
+            Err(e) => panic!("PTT: {e}"),
+        }
+        link.remote_ptt(Ptt::Off).await.expect("unkey");
+        assert!(!link.read_rig_state().await.unwrap().slots[0].transmitting);
+    }
+
+    #[tokio::test]
     async fn sim_firmware_end_to_end_all_features() {
         let (sim_t, _shared) = SimAsyncTransport::new_booted();
         let ConnectState::Connected(mut link) = AsyncLink::connect(Box::new(sim_t))

@@ -60,6 +60,7 @@ enum Section {
     Simulator,
     ActivityLog,
     Terminal,
+    Bridges,
     Linter,
     Codeplugs,
     About,
@@ -125,6 +126,7 @@ pub struct RustPlugApp {
     settings_ui: SettingsUiState,
     dtmf_ui: DtmfUiState,
     aprs_ui: AprsUiState,
+    bridges_ui: crate::ui::bridges::BridgesUiState,
     decoders_ui: DecodersUiState,
     satellites_ui: SatellitesUiState,
     sstv_ui: SstvUiState,
@@ -235,6 +237,7 @@ impl RustPlugApp {
             settings_ui: SettingsUiState::default(),
             dtmf_ui: DtmfUiState::default(),
             aprs_ui,
+            bridges_ui: Default::default(),
             decoders_ui: DecodersUiState::default(),
             satellites_ui: SatellitesUiState::default(),
             sstv_ui: SstvUiState::default(),
@@ -542,6 +545,7 @@ impl RustPlugApp {
                         self.notice_line = Some("Wrote POCSAG pager capcode names.".into());
                     }
                 }
+                WorkerEvent::RigPtt(on) => self.bridges_ui.rig_keyed = on,
                 WorkerEvent::RadioPlace(place) => {
                     self.aprs_ui.me = place;
                 }
@@ -1101,6 +1105,19 @@ impl RustPlugApp {
                     .clicked()
                     {
                         self.section = Section::Terminal;
+                    }
+
+                    let bridges_badge = format!("{}", self.bridges_ui.running());
+                    if theme::sidebar_item(
+                        ui,
+                        "Bridges",
+                        self.section == Section::Bridges,
+                        (self.bridges_ui.running() > 0).then_some((bridges_badge.as_str(), p.green, p.bg)),
+                        p,
+                    )
+                    .clicked()
+                    {
+                        self.section = Section::Bridges;
                     }
 
                     let lint_badge_str = format!("{total_issues}");
@@ -2684,6 +2701,15 @@ impl eframe::App for RustPlugApp {
                 if let Some((fname, csv)) = act.export_csv {
                     file_io::save_text_file(fname, "Event Log CSV", "csv", csv, self.file_tx.clone(), ctx.clone());
                 }
+            }
+
+            Section::Bridges => {
+                #[cfg(not(target_arch = "wasm32"))]
+                let ports: Vec<String> = self.ports.iter().map(|pi| pi.name.clone()).collect();
+                #[cfg(target_arch = "wasm32")]
+                let ports: Vec<String> = Vec::new();
+                let b = crate::ui::bridges::BridgesCtx { connected: self.connected.as_ref(), ports, worker_tx: self.worker.sender() };
+                self.bridges_ui.render(ctx, b, p);
             }
 
             Section::Terminal => {

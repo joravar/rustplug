@@ -26,6 +26,7 @@ A 100% pure-Rust **Console, Firmware Builder/Packager, and Hardware Simulator** 
 - **Amateur Satellites:** Bundled `sats.json` + Custom 3-line NORAD/Alpha-5 TLE builder, up to 32 radio picks, **WMM2025 magnetic declination**, UTC clock sync, auto-refresh on connect, and **Interactive 2-Orbit SGP4 Ground-Track & Footprint World Map + 48h Pass Predictor**.
 - **SSTV Pictures:** Read all 4 SPI flash slots (`0x15D000 + k * 0x29000`), view & save received `Robot 36` / `Martin M1` / `Scottie S1` / `PD90` / `PD120` images as PNG, and center-crop/upload any PNG/JPEG to Slot 0 (`320 × 256` `RGB565`) with CRC-32 verification.
 - **Event Log, Terminal, Regional RF Linter & 8-Part `.ferrite` v2 Codeplugs:** Full 8-source `LOG_READ` viewer with CSV export, interactive `LINE_CMDS` terminal, ITU Region 1/2/3 RF linter with 1-click fixes, 8-part `.ferrite` v2 zip read/write (`channels`, `presets`, `settings`, `aprs`, `contacts`, `quick`, `waypoints`, `dtmf`), Diff/Merge, Zone Packs, and About (with 20-char Base32 Radio UID).
+- **Bridges (desktop):** Hamlib-compatible **`rigctld` server** (NET rigctl, model 2; port 4532) for Gpredict Doppler, WSJT-X, fldigi and loggers: frequency, FM/FMN/AM mode, VFO A/B/C, S-meter, and opt-in remote PTT with keepalive and unkey-on-disconnect. **KISS TNC over TCP** (port 8001) relaying the radio's cable KISS port (MENU 0 5 8 = Cable) to Direwolf, Xastir, YAAC or APRSIS32 in whole frames.
 
 ## Quick Start
 

@@ -557,6 +557,47 @@ impl AsyncLink {
         ferrite_console_core::state::parse(&ans.rest).map(|s| s.battery_pct)
     }
 
+    /// LINK-67: the radio's state (active slot; each slot's frequency, mode, signal, transmit) for the rigctld bridge.
+    pub async fn read_rig_state(&mut self) -> Result<crate::rigctl::RigSnapshot, LinkError> {
+        let ans = self.request(msg::STATE, &[]).await?;
+        let st = ferrite_console_core::state::parse(&ans.rest).ok_or(LinkError::Malformed { what: "STATE" })?;
+        Ok(crate::rigctl::RigSnapshot {
+            active: st.active,
+            slots: st
+                .slots
+                .iter()
+                .map(|s| crate::rigctl::RigSlot {
+                    hz: s.hz,
+                    mode: s.mode.to_string(),
+                    dbm: s.dbm,
+                    transmitting: s.transmitting,
+                })
+                .collect(),
+        })
+    }
+
+    /// LINK-33: put `slot` on its VFO at `hz`, keeping its mode, tones and offset.
+    pub async fn rig_set_freq(&mut self, slot: u8, hz: u64) -> Result<(), LinkError> {
+        let pay = crate::rigctl::freq_payload(slot, hz).map_err(LinkError::Transport)?;
+        self.request(msg::SLOT, &pay).await?;
+        Ok(())
+    }
+
+    /// LINK-33: set `slot`'s mode only.
+    pub async fn rig_set_mode(&mut self, slot: u8, mode: crate::rigctl::RadioMode) -> Result<(), LinkError> {
+        self.request(msg::SLOT, &crate::rigctl::mode_payload(slot, mode)).await?;
+        Ok(())
+    }
+
+    /// LINK-20 remote PTT: key `slot` (0-2, or `0xFF` the active slot) with every check a PTT press has, keep it
+    /// keyed, or unkey. The radio unkeys by itself without a keepalive at least every 2 s.
+    pub async fn remote_ptt(&mut self, ptt: ferrite_core::link::Ptt) -> Result<(), LinkError> {
+        let mut pay = [0u8; 3];
+        let n = ptt.encode(&mut pay);
+        self.request(msg::KEY, &pay[..n]).await?;
+        Ok(())
+    }
+
     /// LINK-66: the radio's own place from its `RADIO` record: its GPS fix, else its fixed position (MENU 0 6 9)
     /// when that is on. `(lat, lon, from_gps)`, or `None` when it has neither.
     pub async fn read_radio_place(&mut self) -> Result<Option<(f64, f64, bool)>, LinkError> {
