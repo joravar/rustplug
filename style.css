@@ -83,7 +83,7 @@ kbd { display: inline-block; min-width: 1.6em; text-align: center; padding: .05e
 .hero .lead { font-size: 19px; color: var(--ink-2); margin: 0 0 26px; max-width: 34em; }
 .hero-shot { border-radius: 14px; overflow: hidden; box-shadow: var(--shadow); border: 1px solid var(--line); background: #1b1f26; }
 .hero-radio { display: flex; justify-content: center; }
-.hero-radio img { max-height: 560px; width: auto; filter: drop-shadow(0 18px 30px rgba(16, 24, 40, .25)); }
+.hero-radio img { max-height: 560px; width: auto; padding: 18px 28px 0; background: #fff; border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow); }
 .meta { margin-top: 18px; color: var(--ink-3); font-size: 14px; }
 @media (max-width: 880px) { .hero { grid-template-columns: 1fr; padding-top: 36px; } }
 
