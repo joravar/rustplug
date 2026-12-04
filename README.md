@@ -1,5 +1,7 @@
 # RustPlug
 
+**[Website](https://joravar.github.io/rustplug/) · [Manual](https://joravar.github.io/rustplug/manual/) · [Open in browser](https://joravar.github.io/rustplug/app/) · [Download](https://github.com/joravar/rustplug/releases/latest)**
+
 A 100% pure-Rust **Console, Firmware Builder/Packager, and Hardware Simulator** for the **Radtel RT-950 Pro** running open-source **Ferrite** firmware, built with `egui` / `eframe` for **native Windows / Linux / macOS** and **desktop browsers (WebAssembly)** — with zero JavaScript, TypeScript, Node, or Python required.
 
 ## Complete Feature Matrix
@@ -62,6 +64,9 @@ tools/release.sh 0.9.10
 set RUSTPLUG_FIRMWARE_DIR=<repo>\target\release-fw
 set RUSTPLUG_FIRMWARE_VERSION=0.9.10
 cargo build --offline --release -p rustplug --target x86_64-pc-windows-gnu --features native-ble,bundled-firmware
+
+# Website (site/) and the browser build (dist/) to the gh-pages branch
+tools/publish-site.sh
 ```
 
 ## Licence & Attribution
