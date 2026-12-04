@@ -2771,6 +2771,7 @@ dependencies = [
  "egui_extras",
  "ferrite-console-core",
  "ferrite-core",
+ "ferrite-ui",
  "futures",
  "rfd",
  "rustplug-codeplug",

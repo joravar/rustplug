@@ -6,6 +6,7 @@ pub mod codeplug;
 pub mod decoders;
 pub mod dtmf;
 pub mod firmware;
+pub mod lcd;
 pub mod library;
 pub mod lint;
 pub mod live;

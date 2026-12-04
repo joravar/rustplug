@@ -689,7 +689,7 @@ impl AprsUiState {
                     .column(Column::exact(48.0))
                     .column(Column::exact(150.0))
                     .column(Column::exact(84.0))
-                    .column(Column::exact(150.0))
+                    .column(Column::exact(190.0))
                     .column(Column::exact(120.0))
                     .column(Column::remainder().at_least(160.0))
                     .header(24.0, |mut h| {
@@ -830,11 +830,17 @@ impl AprsUiState {
                         (!pts.is_empty()).then(|| (m, pts, m.convert(0.0, u).1))
                     })
                     .collect();
-                ui.horizontal_wrapped(|ui| {
-                    for (m, pts, unit) in &charts {
-                        line_chart(ui, p, m.title(), unit, m.digits(), pts);
-                    }
-                });
+                // as many 280 px charts a row as fit, then the next row
+                let per_row = ((ui.available_width() + 12.0) / (CHART_W + 12.0)).floor().max(1.0) as usize;
+                for row in charts.chunks(per_row) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 12.0;
+                        for (m, pts, unit) in row {
+                            line_chart(ui, p, m.title(), unit, m.digits(), pts);
+                        }
+                    });
+                    ui.add_space(6.0);
+                }
             });
         if close {
             self.graph_call = None;
@@ -1542,8 +1548,10 @@ impl AprsUiState {
 }
 
 /// A small time-series chart: `pts` are `(unix_ms, value)`, oldest first. Hover shows the nearest reading.
+const CHART_W: f32 = 280.0;
+
 fn line_chart(ui: &mut egui::Ui, p: Palette, title: &str, unit: &str, digits: usize, pts: &[(f64, f64)]) {
-    let size = Vec2::new(280.0, 120.0);
+    let size = Vec2::new(CHART_W, 120.0);
     ui.vertical(|ui| {
         let last = pts.last().map(|&(_, v)| format!("{v:.digits$} {unit}")).unwrap_or_default();
         ui.horizontal(|ui| {
