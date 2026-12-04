@@ -1,5 +1,6 @@
 pub mod activity;
 pub mod aprs;
+pub mod bridges;
 pub mod channels;
 pub mod codeplug;
 pub mod decoders;

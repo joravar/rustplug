@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::sync::{mpsc as std_mpsc, Arc};
 
 use ferrite_console_core::answers::Layouts;
+use ferrite_core::link::Ptt;
 use ferrite_console_core::aprs::{Event as RadioPushEvent, Message as AprsMessage, Station as AprsStation};
 use ferrite_console_core::keys::Action;
 use ferrite_console_core::lists::{DtmfMemory, PagerName, QuickMessage, Waypoint};
@@ -154,6 +155,9 @@ pub enum WorkerCmd {
         battery_go_on: bool,
     },
     WriteSsbLive(Vec<u8>),
+    /// A rigctld client's request (Bridges): answered on `reply` (the server thread waits for it).
+    #[cfg(not(target_arch = "wasm32"))]
+    Rig { req: rustplug_link_io::rigctl::RigRequest, reply: std_mpsc::Sender<rustplug_link_io::rigctl::RigReply> },
     #[cfg(not(target_arch = "wasm32"))]
     BuildArmFirmware {
         flavour: FirmwareFlavour,
@@ -239,6 +243,8 @@ pub enum WorkerEvent {
         contacts: Option<Vec<ContactEntry>>,
         aprs_settings: Option<(Vec<u8>, Extras)>,
     },
+    /// Whether a rigctld client has the radio keyed (remote PTT).
+    RigPtt(bool),
     /// LINK-66: the radio's own place (GPS fix or fixed position) for APRS distances; `(lat, lon, from_gps)`.
     RadioPlace(Option<(f64, f64, bool)>),
     ContactsWritten(Vec<ContactEntry>),
@@ -308,7 +314,6 @@ impl RadioWorker {
         let _ = self.cmd_tx.unbounded_send(cmd);
     }
 
-    #[cfg(target_arch = "wasm32")]
     pub fn sender(&self) -> async_mpsc::UnboundedSender<WorkerCmd> {
         self.cmd_tx.clone()
     }
@@ -335,8 +340,16 @@ async fn run_loop(
     let mut audio_listening = false;
     let mut live_client = LiveViewClient::new();
     let mut last_sub_renew_ms = 0.0f64;
+    // rigctld bridge: the slot remote PTT keyed (kept alive here), its last keepalive, and a short STATE cache
+    let mut rig_keyed: Option<u8> = None;
+    let mut rig_alive_ms = 0.0f64;
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut rig_cache: Option<(f64, rustplug_link_io::rigctl::RigSnapshot)> = None;
 
     loop {
+        if link.is_none() && rig_keyed.take().is_some() {
+            emit(&ev_tx, &ctx, WorkerEvent::RigPtt(false));
+        }
         let next_cmd = if link.is_some() {
             let idle_ms = if audio_listening {
                 35
@@ -1015,6 +1028,68 @@ async fn run_loop(
                     }
                 }
 
+                #[cfg(not(target_arch = "wasm32"))]
+                WorkerCmd::Rig { req, reply } => {
+                    use rustplug_link_io::rigctl::{rprt, RigReply, RigRequest};
+                    let now = rustplug_link_io::time::now_ms();
+                    let Some(active) = link.as_mut() else {
+                        let _ = reply.send(RigReply::Err(rprt::EIO, "not connected".into()));
+                        continue;
+                    };
+                    let err = |e: rustplug_link_io::LinkError| -> RigReply {
+                        let code = match &e {
+                            rustplug_link_io::LinkError::RadioStatus { .. } => rprt::ERJCTED,
+                            rustplug_link_io::LinkError::Timeout { .. } => rprt::ETIMEOUT,
+                            _ => rprt::EIO,
+                        };
+                        RigReply::Err(code, e.to_string())
+                    };
+                    let r = match req {
+                        RigRequest::State => match &rig_cache {
+                            Some((t, s)) if now - t < 250.0 => RigReply::State(s.clone()),
+                            _ => match active.read_rig_state().await {
+                                Ok(s) => {
+                                    rig_cache = Some((now, s.clone()));
+                                    RigReply::State(s)
+                                }
+                                Err(e) => err(e),
+                            },
+                        },
+                        RigRequest::SetFreq { slot, hz } => {
+                            rig_cache = None;
+                            active.rig_set_freq(slot, hz).await.map_or_else(err, |_| RigReply::Ok)
+                        }
+                        RigRequest::SetMode { slot, mode } => {
+                            rig_cache = None;
+                            active.rig_set_mode(slot, mode).await.map_or_else(err, |_| RigReply::Ok)
+                        }
+                        RigRequest::Ptt { slot, on: true } => {
+                            rig_cache = None;
+                            match active.remote_ptt(Ptt::On(slot)).await {
+                                Ok(()) => {
+                                    rig_keyed = Some(slot);
+                                    rig_alive_ms = now;
+                                    emit(&ev_tx, &ctx, WorkerEvent::RigPtt(true));
+                                    RigReply::Ok
+                                }
+                                Err(e) => {
+                                    emit(&ev_tx, &ctx, WorkerEvent::Notice(format!("Remote PTT refused: {e}")));
+                                    err(e)
+                                }
+                            }
+                        }
+                        RigRequest::Ptt { on: false, .. } => {
+                            rig_cache = None;
+                            let r = active.remote_ptt(Ptt::Off).await;
+                            if rig_keyed.take().is_some() {
+                                emit(&ev_tx, &ctx, WorkerEvent::RigPtt(false));
+                            }
+                            r.map_or_else(err, |_| RigReply::Ok)
+                        }
+                    };
+                    let _ = reply.send(r);
+                }
+
                 WorkerCmd::WriteSsbLive(stock_btf) => {
                     let Some(active) = link.as_mut() else {
                         emit(&ev_tx, &ctx, WorkerEvent::Error("Connect to radio first to send SSB patch live.".into()));
@@ -1110,6 +1185,16 @@ async fn run_loop(
                 last_sub_renew_ms = now;
                 let mask = base_sub_mask(live_polling && active.kind() == TransportKind::Bluetooth);
                 let _ = active.subscribe_events(mask, 5, true, live_with_items).await;
+            }
+
+            // LINK-20: a keyed remote PTT needs a keepalive at least every 2 s, or the radio unkeys.
+            if rig_keyed.is_some() && now - rig_alive_ms > 700.0 {
+                rig_alive_ms = now;
+                if let Err(e) = active.remote_ptt(Ptt::Alive).await {
+                    rig_keyed = None;
+                    emit(&ev_tx, &ctx, WorkerEvent::RigPtt(false));
+                    emit(&ev_tx, &ctx, WorkerEvent::Notice(format!("Remote PTT ended: {e}")));
+                }
             }
         }
     }

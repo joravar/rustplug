@@ -9,6 +9,8 @@
 pub mod bootloader;
 pub mod client;
 pub mod features;
+pub mod kiss;
+pub mod rigctl;
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-ble"))]
 pub mod native_ble;
 #[cfg(not(target_arch = "wasm32"))]
