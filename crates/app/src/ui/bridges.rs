@@ -254,7 +254,9 @@ impl BridgesUiState {
             });
             ui.label(
                 RichText::new(
-                    "For Direwolf, Xastir, YAAC, APRSIS32 or PinPoint (KISS over TCP). On the radio set MENU 0 5 8 \
+                    "For KISS-over-TCP clients: Xastir, YAAC, APRSIS32, PinPoint or Direwolf's kissutil. If \
+                     Direwolf itself runs on this computer it already uses port 8001, so pick another. On the radio \
+                     set MENU 0 5 8 \
                      (KISS port) to Cable: the cable then carries only KISS, so RustPlug's own cable connection \
                      must be closed. You can stay connected over Bluetooth meanwhile.",
                 )
