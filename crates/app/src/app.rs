@@ -53,6 +53,7 @@ const SIM_CALL_STORAGE_KEY: &str = "rustplug.sim_callsign.v1";
 enum Section {
     ChannelsAndZones,
     LiveView,
+    Waterfall,
     RadioSettings,
     Aprs,
     Decoders,
@@ -125,6 +126,7 @@ pub struct RustPlugApp {
     library_ui: LibraryUiState,
     library_modal_open: bool,
     live_ui: LiveUiState,
+    waterfall_ui: crate::ui::waterfall::WaterfallUiState,
     settings_ui: SettingsUiState,
     dtmf_ui: DtmfUiState,
     aprs_ui: AprsUiState,
@@ -242,6 +244,7 @@ impl RustPlugApp {
             library_ui: LibraryUiState::default(),
             library_modal_open: false,
             live_ui: LiveUiState::default(),
+            waterfall_ui: Default::default(),
             settings_ui: SettingsUiState::default(),
             dtmf_ui: DtmfUiState::default(),
             aprs_ui,
@@ -375,6 +378,10 @@ impl RustPlugApp {
                     self.status_line = format!("Connected: {}", info.label);
                     let live_now = self.section == Section::LiveView;
                     self.connected = Some(info);
+                    self.waterfall_ui.on_connected();
+                    if self.section == Section::Waterfall {
+                        self.worker.send(WorkerCmd::SetScopePolling(true));
+                    }
                     if live_now {
                         self.worker.send(WorkerCmd::SetLivePolling {
                             active: true,
@@ -500,6 +507,8 @@ impl RustPlugApp {
                 WorkerEvent::LiveUi(ui) => {
                     self.live_ui.screen = Some(ui);
                 }
+                WorkerEvent::Scope(frame) => self.waterfall_ui.push(frame),
+                WorkerEvent::ScopeUnsupported => self.waterfall_ui.unsupported = true,
                 WorkerEvent::SlotTuned { slot, hz, mode } => {
                     let ch = (b'A' + slot.min(2)) as char;
                     self.notice_line = Some(format!(
@@ -991,6 +1000,10 @@ impl RustPlugApp {
                     .clicked()
                     {
                         self.section = Section::LiveView;
+                    }
+
+                    if theme::sidebar_item(ui, "Waterfall", self.section == Section::Waterfall, None, p).clicked() {
+                        self.section = Section::Waterfall;
                     }
 
                     let set_badge_str = format!("{pending_set}");
@@ -2230,6 +2243,10 @@ impl eframe::App for RustPlugApp {
                     with_items: self.live_ui.with_items,
                 });
             }
+            let now_fall = self.section == Section::Waterfall;
+            if now_fall != (self.prev_section == Section::Waterfall) && self.connected.is_some() {
+                self.worker.send(WorkerCmd::SetScopePolling(now_fall));
+            }
             if self.section == Section::Sstv && self.sstv_ui.slots.is_empty() && self.connected.is_some() {
                 self.worker.send(WorkerCmd::ReadSstv);
             }
@@ -2730,6 +2747,10 @@ impl eframe::App for RustPlugApp {
                 if let Some((fname, csv)) = act.export_csv {
                     file_io::save_text_file(fname, "Event Log CSV", "csv", csv, self.file_tx.clone(), ctx.clone());
                 }
+            }
+
+            Section::Waterfall => {
+                self.waterfall_ui.render(ctx, connected, p);
             }
 
             Section::Bridges => {
