@@ -16,4 +16,5 @@ pub mod settings;
 pub mod simulator;
 pub mod sstv;
 pub mod terminal;
+pub mod waterfall;
 pub mod zones;

@@ -113,7 +113,7 @@ pub struct AsyncLink {
 fn is_idempotent(ty: u8) -> bool {
     matches!(
         ty,
-        msg::HELLO | msg::INFO | msg::READ | msg::READ_MANY | msg::USED | msg::BEGIN | msg::STATE
+        msg::HELLO | msg::INFO | msg::READ | msg::READ_MANY | msg::USED | msg::BEGIN | msg::STATE | crate::scope::SCOPE
     )
 }
 
@@ -574,6 +574,23 @@ impl AsyncLink {
                 })
                 .collect(),
         })
+    }
+
+    /// The band scope's latest sweep (`SCOPE`, RustPlug's test firmware only: upstream Ferrite answers
+    /// `UnknownType`, see [`LinkError::is_unsupported`]). A sweep of more bars than one answer holds takes two asks.
+    pub async fn read_scope(&mut self) -> Result<crate::scope::ScopeFrame, LinkError> {
+        use crate::scope::{parse, SCOPE};
+        let bad = || LinkError::Malformed { what: "SCOPE" };
+        let first = parse(&self.request(SCOPE, &[]).await?.rest).ok_or_else(bad)?;
+        let mut frame = first.frame;
+        while frame.running && frame.bars.len() < first.n {
+            let next = parse(&self.request(SCOPE, &[frame.bars.len() as u8]).await?.rest).ok_or_else(bad)?;
+            if next.from != frame.bars.len() || next.frame.bars.is_empty() {
+                return Err(bad());
+            }
+            frame.bars.extend_from_slice(&next.frame.bars);
+        }
+        Ok(frame)
     }
 
     /// LINK-33: put `slot` on its VFO at `hz`, keeping its mode, tones and offset.

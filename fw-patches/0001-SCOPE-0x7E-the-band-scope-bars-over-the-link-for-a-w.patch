@@ -1,0 +1,157 @@
+From ba934c8501aaeb577af4efdb52d797af64ab8fa1 Mon Sep 17 00:00:00 2001
+From: joravar <48336834+joravar@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 20:09:44 -0500
+Subject: [PATCH] SCOPE (0x7E): the band scope bars over the link, for a
+ waterfall in RustPlug
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/ferrite-app/src/link.rs       | 28 ++++++++++++++++++++
+ crates/ferrite-app/src/link/tests.rs | 39 +++++++++++++++++++++++++++-
+ crates/ferrite-core/src/link.rs      | 23 ++++++++++++++++
+ 3 files changed, 89 insertions(+), 1 deletion(-)
+
+diff --git a/crates/ferrite-app/src/link.rs b/crates/ferrite-app/src/link.rs
+index 28fbbc1b..c9e06685 100644
+--- a/crates/ferrite-app/src/link.rs
++++ b/crates/ferrite-app/src/link.rs
+@@ -589,6 +589,7 @@ impl Session {
+             // LINK-69: a beacon now, as the radio's own; transmits, so a PIN lock's Bluetooth needs AUTH first
+             // (LINK-30, as every request)
+             msg::PHONE_POS => phone_pos(st, p, &mut o), // LINK-72
++            msg::SCOPE => scope_bars(app, live, p, &mut o), // RustPlug fork: the waterfall
+             msg::BEACON if !p.is_empty() => Status::BadArg,
+             msg::BEACON => match crate::screens::opts::send_beacon(app, st) {
+                 Ok(()) => Status::Ok,
+@@ -1037,6 +1038,33 @@ fn clock(app: &mut App, p: &[u8], o: &mut Out) -> Status {
+     Status::Ok
+ }
+ 
++/// `SCOPE` (RustPlug fork, [`ferrite_core::link::scope`]): the band scope's bars from `from` on, as many as fit.
++fn scope_bars(app: &App, live: &LiveAll, p: &[u8], o: &mut Out) -> Status {
++    use ferrite_core::link::scope as m;
++    use ferrite_core::msg::{ModeLive, SCOPE_BARS};
++    let from = match p {
++        [] => 0,
++        [f] => *f as usize,
++        _ => return Status::BadArg,
++    };
++    let ModeLive::Scope { centre, bars, n, sweeps, listen, open } = live.mode else {
++        o.put(&[m::VERSION, 0]);
++        return Status::Ok;
++    };
++    let n = (n as usize).clamp(1, SCOPE_BARS);
++    if from >= n {
++        return Status::BadArg;
++    }
++    let count = (n - from).min(m::MAX_BARS);
++    let flags = m::RUNNING | if listen != 0 { m::LISTENING } else { 0 } | if open { m::OPEN } else { 0 };
++    o.put(&[m::VERSION, flags]);
++    o.put(&centre.to_le_bytes());
++    o.put(&crate::screens::scope::step_of(app).to_le_bytes());
++    o.put(&[n as u8, sweeps, from as u8, count as u8]);
++    o.put(&bars[from..from + count]);
++    Status::Ok
++}
++
+ fn request<S: ChannelStore>(st: &S, op: Op) -> Status {
+     if st.data().request(op) {
+         Status::Ok
+diff --git a/crates/ferrite-app/src/link/tests.rs b/crates/ferrite-app/src/link/tests.rs
+index fb8e875b..f0d30f5f 100644
+--- a/crates/ferrite-app/src/link/tests.rs
++++ b/crates/ferrite-app/src/link/tests.rs
+@@ -41,6 +41,11 @@ impl Pc {
+ 
+     /// Sends one request, polls until its answer: (status, the rest of the payload).
+     fn ask(&mut self, ty: u8, payload: &[u8]) -> (u8, Vec<u8>) {
++        self.ask_live(ty, payload, &LiveAll::default())
++    }
++
++    /// [`Pc::ask`] with the radio's live state as given (the band scope's bars, for `SCOPE`).
++    fn ask_live(&mut self, ty: u8, payload: &[u8], live: &LiveAll) -> (u8, Vec<u8>) {
+         self.seq = self.seq.wrapping_add(1);
+         let mut w = [0u8; MAX_WIRE];
+         let n = wire::build(ty, self.seq, payload, &mut w).unwrap();
+@@ -48,7 +53,7 @@ impl Pc {
+         let mut out = Wire(Vec::new());
+         for _ in 0..4 {
+             self.now += 10;
+-            self.link.poll(&mut self.app, &self.st, &self.dev, &LiveAll::default(), self.now, &mut out);
++            self.link.poll(&mut self.app, &self.st, &self.dev, live, self.now, &mut out);
+             while let Some(wr) = self.app.pop_write() {
+                 self.st.apply(wr);
+             }
+@@ -2344,3 +2349,35 @@ fn radio_record_reads_and_writes() {
+     assert_eq!((i32::from_le_bytes(buf[4..8].try_into().unwrap()), i32::from_le_bytes(buf[8..12].try_into().unwrap())), (491_234_567, -1_231_234_567));
+     assert_eq!(&buf[12..14], &[0xFF, 0xFF]);
+ }
++
++// ---- SCOPE (RustPlug fork) ----
++
++/// `SCOPE`: off, only the version and no flags; sweeping, the centre, step, count and bars, a long sweep in two
++/// asks; a first bar past the end is refused.
++#[test]
++fn scope_bars_for_the_waterfall() {
++    use ferrite_core::link::scope as m;
++    use ferrite_core::msg::{ModeLive, SCOPE_BARS};
++    let mut pc = Pc::new(true);
++    assert_eq!(pc.ask(msg::SCOPE, &[]), (0, std::vec![m::VERSION, 0]), "scope off");
++    let mut bars = [0u8; SCOPE_BARS];
++    for (i, b) in bars.iter_mut().enumerate() {
++        *b = i as u8;
++    }
++    let centre = ferrite_core::freq::mhz(146);
++    let live = LiveAll { mode: ModeLive::Scope { centre, bars, n: 240, sweeps: 7, listen: 0, open: false }, ..LiveAll::default() };
++    let (s, a) = pc.ask_live(msg::SCOPE, &[], &live);
++    assert_eq!((s, a[0], a[1]), (0, m::VERSION, m::RUNNING));
++    assert_eq!(u32::from_le_bytes([a[2], a[3], a[4], a[5]]), centre);
++    assert_eq!(u16::from_le_bytes([a[6], a[7]]), crate::screens::scope::step_of(&pc.app));
++    assert_eq!((a[8], a[9], a[10], a[11] as usize), (240, 7, 0, m::MAX_BARS));
++    assert_eq!(&a[m::HEAD..], &bars[..m::MAX_BARS]);
++    let (s, a) = pc.ask_live(msg::SCOPE, &[m::MAX_BARS as u8], &live);
++    assert_eq!((s, a[10] as usize, a[11] as usize), (0, m::MAX_BARS, 240 - m::MAX_BARS));
++    assert_eq!(&a[m::HEAD..], &bars[m::MAX_BARS..]);
++    assert_eq!(pc.ask_live(msg::SCOPE, &[240], &live).0, Status::BadArg as u8);
++    // listening on an open bar
++    let live = LiveAll { mode: ModeLive::Scope { centre, bars, n: 60, sweeps: 1, listen: centre, open: true }, ..LiveAll::default() };
++    let (_, a) = pc.ask_live(msg::SCOPE, &[], &live);
++    assert_eq!((a[1], a[8], a.len()), (m::RUNNING | m::LISTENING | m::OPEN, 60, m::HEAD + 60));
++}
+diff --git a/crates/ferrite-core/src/link.rs b/crates/ferrite-core/src/link.rs
+index ffff7198..96ecda18 100644
+--- a/crates/ferrite-core/src/link.rs
++++ b/crates/ferrite-core/src/link.rs
+@@ -227,6 +227,29 @@ pub mod msg {
+     /// The SI4732's SSB patch into a radio already on Ferrite (HF-18, LINK-8, LINK-73; [`super::ssb`]): Console takes
+     /// it from the owner's stock .BTF and sends it in records; only the Storage task writes it, to its own region.
+     pub const SSB_WRITE: u8 = 0x64;
++    /// RustPlug fork, not upstream Ferrite: the band scope's bars, for a waterfall on the PC ([`super::scope`]).
++    /// High in the range so an upstream number added later doesn't collide; a radio on upstream Ferrite answers
++    /// `UnknownType`.
++    pub const SCOPE: u8 = 0x7E;
++}
++
++/// `SCOPE` (RustPlug fork): the bars the band scope measures, as its screen draws them. The request is empty or
++/// the first bar wanted (u8); the answer is [`VERSION`], flags, the centre (u32, 10 Hz), the step between bars
++/// (u16, 10 Hz), the number of bars, the sweep count (u8, wraps), the first bar here, how many follow, then the
++/// bars: 0 not swept (or out of the chip's reach), else dBm + 160. Only [`VERSION`] and flags 0 when the scope is
++/// off. A sweep of more than [`MAX_BARS`] comes in two asks.
++pub mod scope {
++    use super::MAX_PAYLOAD;
++
++    pub const VERSION: u8 = 1;
++    /// Flags: the scope is sweeping or listening; it listens on one bar's frequency; that bar's squelch is open.
++    pub const RUNNING: u8 = 1;
++    pub const LISTENING: u8 = 2;
++    pub const OPEN: u8 = 4;
++    /// The bytes before the bars.
++    pub const HEAD: usize = 12;
++    /// The most bars in one answer (after the status byte and the head).
++    pub const MAX_BARS: usize = MAX_PAYLOAD - 1 - HEAD;
+ }
+ 
+ /// `DATA_READ` and `DATA_WRITE` (LINK-59 – LINK-62, decision 333): their ops and limits. Both refuse calibration
+-- 
+2.34.1
+

@@ -122,6 +122,8 @@ pub enum WorkerCmd {
     },
     /// Set the radio's UTC clock. `quiet` (the automatic sync on connect) says nothing if the radio has no clock.
     SyncClock { now_unix: u32, quiet: bool },
+    /// The Waterfall page is open (or closed): read the band scope's sweep at each idle tick.
+    SetScopePolling(bool),
 
     // SSTV Pictures
     ReadSstv,
@@ -259,6 +261,11 @@ pub enum WorkerEvent {
     SatellitesLoaded { state: SatelliteRadioState, wrote: bool },
     ClockSynced(u32),
 
+    // Waterfall
+    Scope(rustplug_link_io::scope::ScopeFrame),
+    /// The radio's firmware has no `SCOPE` (official Ferrite): polling stopped.
+    ScopeUnsupported,
+
     // SSTV
     SstvLoaded { slots: Vec<SstvSlot>, wrote: bool },
 
@@ -338,6 +345,7 @@ async fn run_loop(
     let mut pending_auth: Option<PendingAuth> = None;
     let mut live_polling = false;
     let mut live_with_items = true;
+    let mut scope_polling = false;
     let mut audio_listening = false;
     let mut live_client = LiveViewClient::new();
     let mut last_sub_renew_ms = 0.0f64;
@@ -354,7 +362,7 @@ async fn run_loop(
         let next_cmd = if link.is_some() {
             let idle_ms = if audio_listening {
                 35
-            } else if live_polling {
+            } else if live_polling || scope_polling {
                 200
             } else {
                 450
@@ -555,6 +563,10 @@ async fn run_loop(
                         Ok(outcome) => emit(&ev_tx, &ctx, WorkerEvent::SettingsWriteComplete(outcome)),
                         Err(e) => emit(&ev_tx, &ctx, WorkerEvent::Error(format!("Settings write failed: {e}"))),
                     }
+                }
+
+                WorkerCmd::SetScopePolling(on) => {
+                    scope_polling = on && link.is_some();
                 }
 
                 // ---- Live View, Keys, Slot Tune, Baud & Audio ----
@@ -1189,6 +1201,18 @@ async fn run_loop(
             if live_polling && active.kind() != TransportKind::Bluetooth {
                 if let Ok(ui) = active.read_ui(live_with_items).await {
                     emit(&ev_tx, &ctx, WorkerEvent::LiveUi(ui));
+                }
+            }
+
+            // The Waterfall page: the band scope's latest sweep (RustPlug's test firmware only).
+            if scope_polling {
+                match active.read_scope().await {
+                    Ok(frame) => emit(&ev_tx, &ctx, WorkerEvent::Scope(frame)),
+                    Err(e) if e.is_unsupported() => {
+                        scope_polling = false;
+                        emit(&ev_tx, &ctx, WorkerEvent::ScopeUnsupported);
+                    }
+                    Err(_) => {}
                 }
             }
 
